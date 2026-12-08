@@ -6,20 +6,28 @@ namespace SingFat.Cli;
 
 internal static class Program
 {
+    private readonly record struct GlobalOptions(FatTraceLevel TraceLevel, bool TraceMethods);
+
     public static int Main(string[] args)
     {
-        FatTraceLevel traceLevel = ExtractVerbosityFlags(args, out string[] remaining);
+        GlobalOptions options = ExtractGlobalOptions(args, out string[] remaining);
         if (remaining.Length == 0 || IsHelpArg(remaining[0]))
         {
             PrintUsage();
             return 0;
         }
 
-        if (traceLevel != FatTraceLevel.None)
+        if (options.TraceLevel != FatTraceLevel.None)
         {
-            FatTrace.MinimumLevel = traceLevel;
+            FatTrace.MinimumLevel = options.TraceLevel;
             FatTrace.Sink = static (level, message) =>
                 Console.Error.WriteLine($"[{level.ToString().ToUpperInvariant()}] {message}");
+        }
+
+        if (options.TraceMethods)
+        {
+            FatMethodTrace.Sink = static (typeName, methodName) =>
+                Console.Error.WriteLine($"{typeName}.{methodName}");
         }
 
         var stopwatch = Stopwatch.StartNew();
@@ -41,7 +49,7 @@ internal static class Program
                 _ => UnknownCommand(remaining[0]),
             };
 
-            if (traceLevel != FatTraceLevel.None)
+            if (options.TraceLevel != FatTraceLevel.None)
             {
                 stopwatch.Stop();
                 Console.Error.WriteLine($"[CLI] Completed '{remaining[0]}' (exit={exitCode}) in {stopwatch.Elapsed.TotalMilliseconds:F1} ms.");
@@ -58,12 +66,14 @@ internal static class Program
         {
             FatTrace.Sink = null;
             FatTrace.MinimumLevel = FatTraceLevel.Debug;
+            FatMethodTrace.Sink = null;
         }
     }
 
-    private static FatTraceLevel ExtractVerbosityFlags(string[] args, out string[] remaining)
+    private static GlobalOptions ExtractGlobalOptions(string[] args, out string[] remaining)
     {
         var level = FatTraceLevel.None;
+        bool traceMethods = false;
         List<string> kept = [];
         bool isWriteText = false;
         int writePositionalCount = 0;
@@ -93,6 +103,12 @@ internal static class Program
                 continue;
             }
 
+            if (arg is "-m" or "--trace-methods")
+            {
+                traceMethods = true;
+                continue;
+            }
+
             if (kept.Count == 0 && arg.Equals("WRITE", StringComparison.OrdinalIgnoreCase))
             {
                 isWriteText = true;
@@ -106,7 +122,7 @@ internal static class Program
         }
 
         remaining = [.. kept];
-        return level;
+        return new GlobalOptions(level, traceMethods);
     }
 
     private static bool IsHelpArg(string arg) =>
@@ -124,8 +140,9 @@ internal static class Program
         Console.WriteLine("SingFat - Microsoft Research Singularity FAT12/16/32 tool (.NET 11 port)");
         Console.WriteLine();
         Console.WriteLine("Global options (may appear before or after the command):");
-        Console.WriteLine("  -v, --verbose    Trace format/mount/unmount geometry, cache & I/O stats, and CLI actions (to stderr)");
-        Console.WriteLine("  -vv, --debug     Include per-sector writes, FAT chain alloc/free, and cache allocations (to stderr)");
+        Console.WriteLine("  -v, --verbose        Trace format/mount/unmount geometry, cache & I/O stats, and CLI actions (to stderr)");
+        Console.WriteLine("  -vv, --debug         Include per-sector writes, FAT chain alloc/free, and cache allocations (to stderr)");
+        Console.WriteLine("  -m, --trace-methods  Print ClassName.MethodName on every SingFat method entry (independent of -v/-vv, to stderr)");
         Console.WriteLine();
         Console.WriteLine("Usage:");
         Console.WriteLine("  singfat format <image> [--sectors <N> | --size-mb <MB>] [--fat <auto|12|16|32>] [--label <LABEL>] [--overwrite]");

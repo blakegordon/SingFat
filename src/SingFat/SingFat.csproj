@@ -8,4 +8,20 @@
     <InternalsVisibleTo Include="SingFat.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\..\tools\SingFat.MethodTracer\SingFat.MethodTracer.csproj"
+                      ReferenceOutputAssembly="false"
+                      Private="false"
+                      ExcludeAssets="all" />
+  </ItemGroup>
+
+  <Target Name="WeaveMethodTracing"
+          AfterTargets="CoreCompile"
+          Condition="Exists('@(IntermediateAssembly)')">
+    <PropertyGroup>
+      <_MethodTracerDll>$(MSBuildThisFileDirectory)..\..\tools\SingFat.MethodTracer\bin\$(Configuration)\$(TargetFramework)\SingFat.MethodTracer.dll</_MethodTracerDll>
+    </PropertyGroup>
+    <Exec Command="dotnet &quot;$(_MethodTracerDll)&quot; &quot;@(IntermediateAssembly)&quot;" />
+  </Target>
+
 </Project>

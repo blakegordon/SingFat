@@ -7,6 +7,7 @@ Minimal .NET 11 / C# 15 port of Microsoft Research's Singularity RDK 2.0 **FAT12
 - `src/SingFat`: Core FAT12/FAT16/FAT32 engine, formatter, LRU set-associative block cache, async/sync block writer, bitmap allocator, multi-level `BlockIndex`, open-addressing directory hash table, VFAT long-filename support, and pluggable `IBlockDevice` (`MemoryBlockDevice` and `FileBlockDevice`).
 - `src/SingFat.Cli`: Command-line utility for creating, formatting, inspecting, and manipulating FAT12/16/32 `.img` disk images.
 - `tests/SingFat.Tests`: xUnit test suite porting Singularity's `BitmapTest`, `BlockIndex` tests, `PathUtils` self-tests, and `ComponentTest` scenarios alongside FAT12/FAT16/FAT32 persistence tests.
+- `tools/SingFat.MethodTracer`: Build-time `Mono.Cecil` IL weaver wired into `SingFat.csproj` (`AfterTargets="CoreCompile"`) to emit zero-clutter `FatMethodTrace` entry hooks with no runtime dependency on `Mono.Cecil`.
 
 ## Quick Start
 
@@ -17,7 +18,7 @@ dotnet test
 
 ### CLI Usage
 
-Pass `-v` / `--verbose` for format/mount/unmount traces and cache/I/O stats on `stderr`, or `-vv` / `--debug` to also trace every sector write and FAT cluster allocation/free.
+Pass `-v` / `--verbose` for format/mount/unmount traces and cache/I/O stats on `stderr`, `-vv` / `--debug` to also trace every sector write and FAT cluster allocation/free, or `-m` / `--trace-methods` (independent of `-v`/`-vv`) to print `ClassName.MethodName` on every `SingFat` method entry.
 
 ```powershell
 # Create and format a 40 MB FAT32 image (with verbose output)
@@ -25,6 +26,9 @@ dotnet run --project src/SingFat.Cli -- -v format demo.img --size-mb 40 --fat 32
 
 # Inspect volume metadata
 dotnet run --project src/SingFat.Cli -- info demo.img
+
+# Print ClassName.MethodName on every SingFat method entry (with other traces off)
+dotnet run --project src/SingFat.Cli -- -m mkdir demo.img /docs
 
 # Create directories, write files, list, read, stat, and delete
 dotnet run --project src/SingFat.Cli -- -vv mkdir demo.img /docs

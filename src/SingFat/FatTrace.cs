@@ -4,6 +4,7 @@ namespace SingFat;
 /// Pluggable diagnostic trace sink replacing Singularity's <c>DebugStub.Print</c> and <c>Tracing.Log</c>.
 /// Silent by default when <see cref="Sink"/> is <see langword="null"/>.
 /// </summary>
+[ExcludeFromMethodTrace]
 public static class FatTrace
 {
     public static Action<FatTraceLevel, string>? Sink { get; set; }
