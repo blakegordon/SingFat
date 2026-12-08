@@ -10,6 +10,10 @@ internal sealed class Disk(IBlockDevice device)
     internal const int BytesPerSector = 512;
 
     private readonly Lock ioLock = new();
+    private long readOperations;
+    private long writeOperations;
+    private long sectorsRead;
+    private long sectorsWritten;
 
     internal string Name => device.Name;
 
@@ -18,6 +22,14 @@ internal sealed class Disk(IBlockDevice device)
     internal ulong TotalSectors => (ulong)device.TotalSectors;
 
     internal DiskAttributes DiskAttributes => device.Attributes;
+
+    internal long ReadOperations => Interlocked.Read(ref readOperations);
+
+    internal long WriteOperations => Interlocked.Read(ref writeOperations);
+
+    internal long SectorsRead => Interlocked.Read(ref sectorsRead);
+
+    internal long SectorsWritten => Interlocked.Read(ref sectorsWritten);
 
     internal byte[]? Read(ulong sectorId, ulong length)
     {
@@ -31,10 +43,21 @@ internal sealed class Disk(IBlockDevice device)
         Debug.Assert(sectorId < TotalSectors);
         Debug.Assert(data.Length % BytesPerSector == 0);
 
+        bool ok;
         lock (ioLock)
         {
-            return device.ReadSectors((long)sectorId, data) ? data : null;
+            ok = device.ReadSectors((long)sectorId, data);
         }
+
+        if (ok)
+        {
+            _ = Interlocked.Increment(ref readOperations);
+            _ = Interlocked.Add(ref sectorsRead, data.Length / BytesPerSector);
+            return data;
+        }
+
+        FatTrace.Log(FatTraceLevel.Warning, $"Disk '{Name}' read failed at sector {sectorId} ({data.Length} bytes).");
+        return null;
     }
 
     internal byte[]? Write(ulong sectorId, byte[] data) =>
@@ -47,12 +70,21 @@ internal sealed class Disk(IBlockDevice device)
         Debug.Assert(dataStart <= data.Length);
         Debug.Assert(dataStart + dataBytesToWrite <= data.Length);
 
+        bool ok;
         lock (ioLock)
         {
-            return device.WriteSectors((long)sectorId, data.AsSpan((int)dataStart, (int)dataBytesToWrite))
-                ? data
-                : null;
+            ok = device.WriteSectors((long)sectorId, data.AsSpan((int)dataStart, (int)dataBytesToWrite));
         }
+
+        if (ok)
+        {
+            _ = Interlocked.Increment(ref writeOperations);
+            _ = Interlocked.Add(ref sectorsWritten, dataBytesToWrite / BytesPerSector);
+            return data;
+        }
+
+        FatTrace.Log(FatTraceLevel.Warning, $"Disk '{Name}' write failed at sector {sectorId} ({dataBytesToWrite} bytes).");
+        return null;
     }
 
     internal void Flush()

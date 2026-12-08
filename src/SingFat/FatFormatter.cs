@@ -141,6 +141,8 @@ public static class FatFormatter
         }
 
         var disk = new Disk(device);
+        TraceFormatGeometry(version, sectors, disk.TotalSectors);
+
         if (version == FatVersion.Fat32)
         {
             Format32(disk, sectors, upperLabel);
@@ -151,6 +153,13 @@ public static class FatFormatter
         }
 
         disk.Flush();
+        if (FatTrace.IsEnabled(FatTraceLevel.Info))
+        {
+            FatTrace.Log(
+                FatTraceLevel.Info,
+                $"Format complete on '{disk.Name}': writes={disk.WriteOperations} ({disk.SectorsWritten} sectors).");
+        }
+
         return FatContractErrorCode.NoError;
     }
 
@@ -566,6 +575,25 @@ public static class FatFormatter
 
         InitializeFat32(disk, diskSectors);
         InitializeRootDirectory32(disk, diskSectors, volumeLabel);
+    }
+
+    private static void TraceFormatGeometry(FatVersion version, uint diskSectorsUsed, ulong diskSectorsAvailable)
+    {
+        if (!FatTrace.IsEnabled(FatTraceLevel.Info))
+        {
+            return;
+        }
+
+        uint rootSectors = GetRootDirectorySectors(version);
+        uint reservedSectors = GetReservedSectorCount(version);
+        uint sectorsPerFat = GetSectorsPerFat(version, diskSectorsUsed);
+        uint totalClusters = GetCountOfClusters(version, diskSectorsUsed);
+        uint sectorsPerCluster = GetSectorsPerCluster(version, diskSectorsUsed);
+        uint usedSectors = reservedSectors + rootSectors + (sectorsPerFat * BpbNumberOfFats) + (totalClusters * sectorsPerCluster);
+
+        FatTrace.Log(
+            FatTraceLevel.Info,
+            $"Formatting disk with {version}: sectors={diskSectorsUsed}/{diskSectorsAvailable}, reserved={reservedSectors}, rootSectors={rootSectors}, sectorsPerFat={sectorsPerFat}, clusters={totalClusters}, sectorsPerCluster={sectorsPerCluster}, usedSectors={usedSectors}.");
     }
 
     private static bool ValidVolumeLabel(string volumeLabel)

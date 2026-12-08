@@ -1107,11 +1107,13 @@ public sealed class FatDirectory : FsObject
 
         if (shortEntry.Checksum != lastLde.Checksum)
         {
+            FatTrace.Log(FatTraceLevel.Warning, $"Directory: bad LFN checksum ({shortEntry.Checksum} != {lastLde.Checksum}).");
             return false;
         }
 
         if (!shortEntry.IsFile && !shortEntry.IsDirectory)
         {
+            FatTrace.Log(FatTraceLevel.Warning, "Directory: LFN entry is neither file nor directory.");
             return false;
         }
 
@@ -1212,6 +1214,13 @@ public sealed class FatDirectory : FsObject
                 }
                 else
                 {
+                    if (!de.IsFreeEntry && !de.IsVolumeId)
+                    {
+                        FatTrace.Log(
+                            FatTraceLevel.Warning,
+                            $"Directory: skipped unexpected entry (root={IsRoot}, blockNumber={blockNumber}, offset={offset}).");
+                    }
+
                     offset++;
                 }
 

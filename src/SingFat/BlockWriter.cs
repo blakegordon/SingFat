@@ -117,6 +117,7 @@ internal sealed class BlockWriter : IDisposable
         {
             int secs = RandomNumberGenerator.GetInt32(MinimumSleepSecs, MaximumSleepSecs);
             wakeEvent.WaitOne(TimeSpan.FromSeconds(secs));
+            FatTrace.Log(FatTraceLevel.Debug, "BlockWriter worker flushing.");
 
             if (diskDirtied && FatVolume.FatVersion == FatVersion.Fat32)
             {
@@ -168,6 +169,11 @@ internal sealed class BlockWriter : IDisposable
         }
 
         byte[] data = user.GetDataForWrite(sectorId, cookie);
+        if (FatTrace.IsEnabled(FatTraceLevel.Debug))
+        {
+            FatTrace.Log(FatTraceLevel.Debug, $"BlockWriter: writing sector {sectorId} ({data.Length} bytes).");
+        }
+
         byte[]? doneData = disk.Write(sectorId, data);
         if (doneData is null)
         {
@@ -206,6 +212,11 @@ internal sealed class BlockWriter : IDisposable
 
         if (pushUser is not null)
         {
+            if (requestQueue.MaxLength > 0)
+            {
+                FatTrace.Log(FatTraceLevel.Debug, $"BlockWriter: queue full, pushing sector {pushSectorId} synchronously.");
+            }
+
             WriteBlock(pushUser, pushSectorId, pushUserCookie);
         }
 

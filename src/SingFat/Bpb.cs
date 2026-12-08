@@ -128,6 +128,7 @@ internal struct Bpb
     {
         if (Unsafe.SizeOf<Bpb>() != Length)
         {
+            FatTrace.Log(FatTraceLevel.Error, $"Bad BPB length ({Unsafe.SizeOf<Bpb>()} != {Length}).");
             return false;
         }
 
@@ -137,12 +138,21 @@ internal struct Bpb
         bpb.RootEntryCount = 0xbeef;
         if (bytes[17] != 0xef || bytes[18] != 0xbe)
         {
+            FatTrace.Log(FatTraceLevel.Error, $"Bad BPB test for RootEntryCount (0x{bytes[17]:x2}{bytes[18]:x2}).");
             return false;
         }
 
         bpb.TotalSectors32 = 0x32333435;
-        return bytes[32] == 0x35 && bytes[33] == 0x34 &&
-               bytes[34] == 0x33 && bytes[35] == 0x32;
+        if (bytes[32] != 0x35 || bytes[33] != 0x34 ||
+            bytes[34] != 0x33 || bytes[35] != 0x32)
+        {
+            FatTrace.Log(
+                FatTraceLevel.Error,
+                $"Bad BPB test for TotalSectors32 (0x{bytes[32]:x2}{bytes[33]:x2}{bytes[34]:x2}{bytes[35]:x2}).");
+            return false;
+        }
+
+        return true;
     }
 }
 

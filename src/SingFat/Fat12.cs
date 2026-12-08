@@ -126,6 +126,11 @@ internal sealed class Fat12(BlockCache theBlockCache, BpbSummary theBpbSummary) 
                 if (LockedAllocateChain(tail, clustersToAdd, index, out int newTailStart, out clustersAdded))
                 {
                     SetNext(tail, newTailStart);
+                    if (FatTrace.IsEnabled(FatTraceLevel.Debug))
+                    {
+                        FatTrace.Log(FatTraceLevel.Debug, $"Fat12: grew chain from tail {tail} by {clustersAdded} clusters starting at {newTailStart}.");
+                    }
+
                     return true;
                 }
 
@@ -145,7 +150,13 @@ internal sealed class Fat12(BlockCache theBlockCache, BpbSummary theBpbSummary) 
 
             lock (fatLock)
             {
-                return LockedAllocateChain(hintStart, targetLength, null, out allocStart, out allocLength);
+                bool ok = LockedAllocateChain(hintStart, targetLength, null, out allocStart, out allocLength);
+                if (ok && FatTrace.IsEnabled(FatTraceLevel.Debug))
+                {
+                    FatTrace.Log(FatTraceLevel.Debug, $"Fat12: allocated chain start={allocStart}, length={allocLength}.");
+                }
+
+                return ok;
             }
         }
 
@@ -222,6 +233,11 @@ internal sealed class Fat12(BlockCache theBlockCache, BpbSummary theBpbSummary) 
             Debug.Assert(startCluster is >= ReservedClusters and < MaxClusters);
             lock (fatLock)
             {
+                if (FatTrace.IsEnabled(FatTraceLevel.Debug))
+                {
+                    FatTrace.Log(FatTraceLevel.Debug, $"Fat12: freeing chain starting at {startCluster}.");
+                }
+
                 LockedFreeChain(startCluster);
             }
         }
@@ -360,8 +376,9 @@ internal sealed class Fat12(BlockCache theBlockCache, BpbSummary theBpbSummary) 
                     GetNextInFat(preferredFat, cluster, out next);
                     return true;
                 }
-                catch (IOException)
+                catch (IOException ex)
                 {
+                    FatTrace.Log(FatTraceLevel.Warning, $"Fat12: read error on FAT {preferredFat} for cluster {cluster}: {ex.Message}");
                     preferredFat = (preferredFat + 1) % bpbSummary.NumberOfFats;
                 }
             }

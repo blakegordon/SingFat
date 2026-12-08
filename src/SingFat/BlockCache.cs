@@ -130,6 +130,7 @@ internal sealed class BlockCache : IBlockWriterUser
         CacheLineBlocked = -2,
     }
 
+    private readonly string cacheName;
     private readonly BlockCacheConfiguration config;
     private readonly uint cacheStride;
     private readonly uint cacheAssociativity;
@@ -138,17 +139,33 @@ internal sealed class BlockCache : IBlockWriterUser
     private readonly Disk disk;
     private readonly BlockWriter blockWriter;
 
-    internal BlockCache(BlockCacheConfiguration configuration, Disk disk, BlockWriter blockWriter)
+    private long hits;
+    private long nodeBlocked;
+    private long misses;
+    private long evictions;
+    private long cacheLineBlocked;
+
+    internal BlockCache(string cacheName, BlockCacheConfiguration configuration, Disk disk, BlockWriter blockWriter)
     {
+        this.cacheName = cacheName;
         config = configuration;
         this.disk = disk;
         this.blockWriter = blockWriter;
 
         SizeCache(config, out cacheStride, out cacheAssociativity);
 
+        ulong usedKb = (ulong)cacheStride * cacheAssociativity * config.BytesPerBlock / 1024;
+        if (FatTrace.IsEnabled(FatTraceLevel.Info))
+        {
+            FatTrace.Log(
+                FatTraceLevel.Info,
+                $"BlockCache ({this.cacheName}): suggested = {config.MaxCacheKb} K, actual = {usedKb} K ({cacheStride} x {cacheAssociativity} x {config.BytesPerBlock} B).");
+        }
+
         cache = new BlockCacheNode[cacheStride][];
         cacheTicks = new int[cacheStride];
 
+        ulong allocated = 0;
         for (uint i = 0; i < cacheStride; i++)
         {
             var cacheLine = new BlockCacheNode[cacheAssociativity];
@@ -161,9 +178,23 @@ internal sealed class BlockCache : IBlockWriterUser
                     0,
                     new byte[config.BytesPerBlock],
                     cacheTicks[i]);
+                allocated += config.BytesPerBlock;
             }
         }
+
+        if (FatTrace.IsEnabled(FatTraceLevel.Debug))
+        {
+            FatTrace.Log(FatTraceLevel.Debug, $"BlockCache ({this.cacheName}): allocated {allocated} bytes.");
+        }
     }
+
+    internal BlockCacheStatistics GetStatistics() =>
+        new(
+            Interlocked.Read(ref hits),
+            Interlocked.Read(ref nodeBlocked),
+            Interlocked.Read(ref misses),
+            Interlocked.Read(ref evictions),
+            Interlocked.Read(ref cacheLineBlocked));
 
     internal ulong StartSectorId => config.StartSectorId;
 
@@ -189,11 +220,12 @@ internal sealed class BlockCache : IBlockWriterUser
         return unchecked((uint)(sectorId - config.StartSectorId)) / config.SectorsPerBlock;
     }
 
-    private static CandidateResult GetCandidateNode(
+    private CandidateResult GetCandidateNode(
         BlockCacheNode[] cacheLine,
         int clockTicks,
         ulong sectorId,
-        out int nodeIndex)
+        out int nodeIndex,
+        bool recordStats = true)
     {
         int freeIndex = -1;
         int lruIndex = -1;
@@ -208,9 +240,22 @@ internal sealed class BlockCache : IBlockWriterUser
             else if (cacheLine[i].SectorId == sectorId)
             {
                 nodeIndex = i;
-                return cacheLine[i].State is NodeState.Clean or NodeState.Dirty
-                    ? CandidateResult.FoundExact
-                    : CandidateResult.NodeBlocked;
+                if (cacheLine[i].State is NodeState.Clean or NodeState.Dirty)
+                {
+                    if (recordStats)
+                    {
+                        _ = Interlocked.Increment(ref hits);
+                    }
+
+                    return CandidateResult.FoundExact;
+                }
+
+                if (recordStats)
+                {
+                    _ = Interlocked.Increment(ref nodeBlocked);
+                }
+
+                return CandidateResult.NodeBlocked;
             }
             else if (cacheLine[i].State == NodeState.Clean)
             {
@@ -226,16 +271,31 @@ internal sealed class BlockCache : IBlockWriterUser
         if (freeIndex >= 0)
         {
             nodeIndex = freeIndex;
+            if (recordStats)
+            {
+                _ = Interlocked.Increment(ref misses);
+            }
+
             return CandidateResult.FoundVictim;
         }
 
         if (lruIndex >= 0)
         {
             nodeIndex = lruIndex;
+            if (recordStats)
+            {
+                _ = Interlocked.Increment(ref evictions);
+            }
+
             return CandidateResult.FoundVictim;
         }
 
         nodeIndex = -1;
+        if (recordStats)
+        {
+            _ = Interlocked.Increment(ref cacheLineBlocked);
+        }
+
         return CandidateResult.CacheLineBlocked;
     }
 
@@ -389,7 +449,8 @@ internal sealed class BlockCache : IBlockWriterUser
             cacheLine,
             cacheTicks[line],
             BlockToSectorId(blockId),
-            out int nodeIndex);
+            out int nodeIndex,
+            recordStats: false);
 
         Debug.Assert(cr == CandidateResult.NodeBlocked);
         Debug.Assert(nodeIndex >= 0);
@@ -604,8 +665,10 @@ internal sealed class BlockCache : IBlockWriterUser
             {
                 if (bcns[i].State is not NodeState.Unused and not NodeState.Clean)
                 {
-                    throw new InvalidOperationException(
-                        $"BlockCache node[{line}][{i}] (sectorId {bcns[i].SectorId}) is not clean: {bcns[i].State}.");
+                    string message =
+                        $"BlockCache ({cacheName}) node[{line}][{i}] (sectorId {bcns[i].SectorId}) is not clean: {bcns[i].State}.";
+                    FatTrace.Log(FatTraceLevel.Error, message);
+                    throw new InvalidOperationException(message);
                 }
             }
         }

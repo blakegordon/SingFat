@@ -17,16 +17,18 @@ dotnet test
 
 ### CLI Usage
 
+Pass `-v` / `--verbose` for format/mount/unmount traces and cache/I/O stats on `stderr`, or `-vv` / `--debug` to also trace every sector write and FAT cluster allocation/free.
+
 ```powershell
-# Create and format a 40 MB FAT32 image
-dotnet run --project src/SingFat.Cli -- format demo.img --size-mb 40 --fat 32 --label SINGFAT --overwrite
+# Create and format a 40 MB FAT32 image (with verbose output)
+dotnet run --project src/SingFat.Cli -- -v format demo.img --size-mb 40 --fat 32 --label SINGFAT --overwrite
 
 # Inspect volume metadata
 dotnet run --project src/SingFat.Cli -- info demo.img
 
 # Create directories, write files, list, read, stat, and delete
-dotnet run --project src/SingFat.Cli -- mkdir demo.img /docs
-dotnet run --project src/SingFat.Cli -- write demo.img "/docs/Hello Singularity.txt" "Hello from FAT32 on .NET 11!"
+dotnet run --project src/SingFat.Cli -- -vv mkdir demo.img /docs
+dotnet run --project src/SingFat.Cli -- -v write demo.img "/docs/Hello Singularity.txt" "Hello from FAT32 on .NET 11!"
 dotnet run --project src/SingFat.Cli -- ls demo.img /docs
 dotnet run --project src/SingFat.Cli -- stat demo.img "/docs/Hello Singularity.txt"
 dotnet run --project src/SingFat.Cli -- cat demo.img "/docs/Hello Singularity.txt"

@@ -211,6 +211,11 @@ internal sealed class Fat16(BlockCache theBlockCache, BpbSummary theBpbSummary) 
                 if (LockedAllocateChain(tail, clustersToAdd, index, out int newTailStart, out clustersAdded))
                 {
                     SetNext(tail, newTailStart);
+                    if (FatTrace.IsEnabled(FatTraceLevel.Debug))
+                    {
+                        FatTrace.Log(FatTraceLevel.Debug, $"Fat16: grew chain from tail {tail} by {clustersAdded} clusters starting at {newTailStart}.");
+                    }
+
                     return true;
                 }
 
@@ -230,7 +235,13 @@ internal sealed class Fat16(BlockCache theBlockCache, BpbSummary theBpbSummary) 
 
             lock (fatLock)
             {
-                return LockedAllocateChain(hintStart, length, null, out allocStart, out allocLength);
+                bool ok = LockedAllocateChain(hintStart, length, null, out allocStart, out allocLength);
+                if (ok && FatTrace.IsEnabled(FatTraceLevel.Debug))
+                {
+                    FatTrace.Log(FatTraceLevel.Debug, $"Fat16: allocated chain start={allocStart}, length={allocLength}.");
+                }
+
+                return ok;
             }
         }
 
@@ -360,6 +371,11 @@ internal sealed class Fat16(BlockCache theBlockCache, BpbSummary theBpbSummary) 
             Debug.Assert(startCluster is >= ReservedClusters and < MaxClusters);
             lock (fatLock)
             {
+                if (FatTrace.IsEnabled(FatTraceLevel.Debug))
+                {
+                    FatTrace.Log(FatTraceLevel.Debug, $"Fat16: freeing chain starting at {startCluster}.");
+                }
+
                 LockedFreeChain(startCluster);
             }
         }
@@ -463,8 +479,9 @@ internal sealed class Fat16(BlockCache theBlockCache, BpbSummary theBpbSummary) 
                     GetNextInFat(preferredFat, cluster, out next);
                     return true;
                 }
-                catch (IOException)
+                catch (IOException ex)
                 {
+                    FatTrace.Log(FatTraceLevel.Warning, $"Fat16: read error on FAT {preferredFat} for cluster {cluster}: {ex.Message}");
                     preferredFat = (preferredFat + 1) % bpbSummary.NumberOfFats;
                 }
             }

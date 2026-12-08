@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 
@@ -7,35 +8,105 @@ internal static class Program
 {
     public static int Main(string[] args)
     {
-        if (args.Length == 0 || IsHelpArg(args[0]))
+        FatTraceLevel traceLevel = ExtractVerbosityFlags(args, out string[] remaining);
+        if (remaining.Length == 0 || IsHelpArg(remaining[0]))
         {
             PrintUsage();
             return 0;
         }
 
+        if (traceLevel != FatTraceLevel.None)
+        {
+            FatTrace.MinimumLevel = traceLevel;
+            FatTrace.Sink = static (level, message) =>
+                Console.Error.WriteLine($"[{level.ToString().ToUpperInvariant()}] {message}");
+        }
+
+        var stopwatch = Stopwatch.StartNew();
         try
         {
-            return args[0].ToUpperInvariant() switch
+            int exitCode = remaining[0].ToUpperInvariant() switch
             {
-                "FORMAT" => RunFormat(args[1..]),
-                "INFO" => RunInfo(args[1..]),
-                "LS" => RunList(args[1..]),
-                "STAT" => RunStat(args[1..]),
-                "MKDIR" => RunMkdir(args[1..]),
-                "RMDIR" => RunRmdir(args[1..]),
-                "WRITE" => RunWriteText(args[1..]),
-                "CAT" => RunCat(args[1..]),
-                "PUT" => RunPut(args[1..]),
-                "GET" => RunGet(args[1..]),
-                "RM" => RunRm(args[1..]),
-                _ => UnknownCommand(args[0]),
+                "FORMAT" => RunFormat(remaining[1..]),
+                "INFO" => RunInfo(remaining[1..]),
+                "LS" => RunList(remaining[1..]),
+                "STAT" => RunStat(remaining[1..]),
+                "MKDIR" => RunMkdir(remaining[1..]),
+                "RMDIR" => RunRmdir(remaining[1..]),
+                "WRITE" => RunWriteText(remaining[1..]),
+                "CAT" => RunCat(remaining[1..]),
+                "PUT" => RunPut(remaining[1..]),
+                "GET" => RunGet(remaining[1..]),
+                "RM" => RunRm(remaining[1..]),
+                _ => UnknownCommand(remaining[0]),
             };
+
+            if (traceLevel != FatTraceLevel.None)
+            {
+                stopwatch.Stop();
+                Console.Error.WriteLine($"[CLI] Completed '{remaining[0]}' (exit={exitCode}) in {stopwatch.Elapsed.TotalMilliseconds:F1} ms.");
+            }
+
+            return exitCode;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
             Console.Error.WriteLine($"Error: {ex.Message}");
             return 1;
         }
+        finally
+        {
+            FatTrace.Sink = null;
+            FatTrace.MinimumLevel = FatTraceLevel.Debug;
+        }
+    }
+
+    private static FatTraceLevel ExtractVerbosityFlags(string[] args, out string[] remaining)
+    {
+        var level = FatTraceLevel.None;
+        List<string> kept = [];
+        bool isWriteText = false;
+        int writePositionalCount = 0;
+
+        foreach (string arg in args)
+        {
+            // For `write <image> <fat-path> <text...>`, stop extracting flags once <text> starts.
+            if (isWriteText && writePositionalCount >= 2)
+            {
+                kept.Add(arg);
+                continue;
+            }
+
+            if (arg is "-v" or "--verbose")
+            {
+                if (level < FatTraceLevel.Info)
+                {
+                    level = FatTraceLevel.Info;
+                }
+
+                continue;
+            }
+
+            if (arg is "-vv" or "--debug")
+            {
+                level = FatTraceLevel.Debug;
+                continue;
+            }
+
+            if (kept.Count == 0 && arg.Equals("WRITE", StringComparison.OrdinalIgnoreCase))
+            {
+                isWriteText = true;
+            }
+            else if (isWriteText)
+            {
+                writePositionalCount++;
+            }
+
+            kept.Add(arg);
+        }
+
+        remaining = [.. kept];
+        return level;
     }
 
     private static bool IsHelpArg(string arg) =>
@@ -52,6 +123,10 @@ internal static class Program
     {
         Console.WriteLine("SingFat - Microsoft Research Singularity FAT12/16/32 tool (.NET 11 port)");
         Console.WriteLine();
+        Console.WriteLine("Global options (may appear before or after the command):");
+        Console.WriteLine("  -v, --verbose    Trace format/mount/unmount geometry, cache & I/O stats, and CLI actions (to stderr)");
+        Console.WriteLine("  -vv, --debug     Include per-sector writes, FAT chain alloc/free, and cache allocations (to stderr)");
+        Console.WriteLine();
         Console.WriteLine("Usage:");
         Console.WriteLine("  singfat format <image> [--sectors <N> | --size-mb <MB>] [--fat <auto|12|16|32>] [--label <LABEL>] [--overwrite]");
         Console.WriteLine("  singfat info <image>");
@@ -64,6 +139,14 @@ internal static class Program
         Console.WriteLine("  singfat put <image> <host-file> <fat-path>");
         Console.WriteLine("  singfat get <image> <fat-path> <host-file>");
         Console.WriteLine("  singfat rm <image> <fat-path>");
+    }
+
+    private static void TraceCli(string message)
+    {
+        if (FatTrace.Sink is not null)
+        {
+            Console.Error.WriteLine($"[CLI] {message}");
+        }
     }
 
     private static int WithMountedImage(string imagePath, bool readOnly, Func<int> action)
@@ -217,6 +300,8 @@ internal static class Program
                     string suffix = entry.Type == FatNodeType.Directory ? "/" : string.Empty;
                     Console.WriteLine($"{entry.Path}{suffix}");
                 }
+
+                TraceCli($"Listed {entries.Count} entries in '{path}'.");
             }
             finally
             {
@@ -272,6 +357,7 @@ internal static class Program
                 return 1;
             }
 
+            TraceCli($"Created directory '{args[1]}'.");
             return 0;
         });
     }
@@ -293,6 +379,7 @@ internal static class Program
                 return 1;
             }
 
+            TraceCli($"Removed directory '{args[1]}'.");
             return 0;
         });
     }
@@ -319,6 +406,7 @@ internal static class Program
         }
 
         byte[] bytes = File.ReadAllBytes(args[1]);
+        TraceCli($"Read {bytes.Length} bytes from host file '{args[1]}'.");
         return WriteBytesToImage(args[0], args[2], bytes);
     }
 
@@ -340,6 +428,8 @@ internal static class Program
                     Console.Error.WriteLine($"Write failed for '{fatPath}': {writeResult.Error}");
                     return 1;
                 }
+
+                TraceCli($"Wrote {writeResult.BytesTransferred} bytes to '{fatPath}'.");
             }
             finally
             {
@@ -382,6 +472,7 @@ internal static class Program
         }
 
         File.WriteAllBytes(args[2], data);
+        TraceCli($"Extracted {data.Length} bytes from '{args[1]}' to '{args[2]}'.");
         return 0;
     }
 
@@ -415,6 +506,7 @@ internal static class Program
                     offset += read.BytesTransferred;
                 }
 
+                TraceCli($"Read {buffer.Length} bytes from '{fatPath}'.");
                 result = buffer;
                 return 0;
             }
@@ -444,6 +536,7 @@ internal static class Program
                 return 1;
             }
 
+            TraceCli($"Removed file '{args[1]}'.");
             return 0;
         });
     }

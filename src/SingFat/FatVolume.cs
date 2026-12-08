@@ -6,6 +6,7 @@ namespace SingFat;
 public static class FatVolume
 {
     private static string? diskName;
+    private static Disk? theDisk;
     private static BlockWriter? theBlockWriter;
     private static BpbSummary? theBpbSummary;
 
@@ -72,14 +73,27 @@ public static class FatVolume
         private set;
     }
 
-    private static BpbSummary? CreateBpbSummary(ReadOnlySpan<byte> sector0)
+    public static FatVolumeStatistics GetStatistics()
+    {
+        EnsureMounted();
+        return new FatVolumeStatistics(
+            NonClusterCache.GetStatistics(),
+            ClusterCache.GetStatistics(),
+            theDisk!.ReadOperations,
+            theDisk.WriteOperations,
+            theDisk.SectorsRead,
+            theDisk.SectorsWritten);
+    }
+
+    private static BpbSummary? CreateBpbSummary(string name, ReadOnlySpan<byte> sector0)
     {
         try
         {
             return new BpbSummary(sector0);
         }
-        catch (BpbException)
+        catch (BpbException be)
         {
+            FatTrace.Log(FatTraceLevel.Error, $"Found invalid BPB data on '{name}' - {be.Message}");
             return null;
         }
     }
@@ -102,10 +116,11 @@ public static class FatVolume
         byte[]? sector0 = disk.Read(0, 512);
         if (sector0 is null)
         {
+            FatTrace.Log(FatTraceLevel.Error, $"Failed to read sector 0 of '{disk.Name}'.");
             return FatContractErrorCode.ReadFailed;
         }
 
-        BpbSummary? summary = CreateBpbSummary(sector0);
+        BpbSummary? summary = CreateBpbSummary(disk.Name, sector0);
         if (summary is null)
         {
             return FatContractErrorCode.BadBpb;
@@ -113,10 +128,14 @@ public static class FatVolume
 
         if (summary.TotalSectors > disk.TotalSectors)
         {
+            FatTrace.Log(
+                FatTraceLevel.Error,
+                $"FAT claims more sectors than present on disk '{disk.Name}' ({summary.TotalSectors} > {disk.TotalSectors}).");
             return FatContractErrorCode.BadBpb;
         }
 
         theBpbSummary = summary;
+        theDisk = disk;
         diskName = disk.Name;
         IsReadOnly = settings.ReadOnly || (disk.DiskAttributes & DiskAttributes.ReadOnly) == DiskAttributes.ReadOnly;
 
@@ -126,6 +145,7 @@ public static class FatVolume
         uint sectorCacheKb = clampedCacheMb * 1024 / 16;
 
         NonClusterCache = new BlockCache(
+            "Sector",
             new BlockCacheConfiguration(
                 0,
                 summary.BytesPerSector,
@@ -139,6 +159,7 @@ public static class FatVolume
         uint clusterZeroOffset = 2 * summary.SectorsPerCluster;
 
         ClusterCache = new BlockCache(
+            "Cluster",
             new BlockCacheConfiguration(
                 unchecked(summary.FirstClusterSector - clusterZeroOffset),
                 summary.BytesPerSector,
@@ -147,6 +168,13 @@ public static class FatVolume
                 clusterCacheKb),
             disk,
             theBlockWriter);
+
+        if (FatTrace.IsEnabled(FatTraceLevel.Info))
+        {
+            FatTrace.Log(
+                FatTraceLevel.Info,
+                $"Mounting {summary.Version} volume '{disk.Name}' (readOnly={IsReadOnly}, sectorBytes={summary.BytesPerSector}, sectorsPerCluster={summary.SectorsPerCluster}, clusters={summary.ClusterCount}, writeQueue={writeQueueSize}).");
+        }
 
         Fat = summary.Version switch
         {
@@ -162,6 +190,11 @@ public static class FatVolume
         uint clampedFileCache = (uint)Math.Min(fileCacheSize, FatMountSettings.MaxFileCacheSize);
         FileCache = new FileCache(clampedFileCache);
 
+        if (FatTrace.IsEnabled(FatTraceLevel.Debug))
+        {
+            FatTrace.Log(FatTraceLevel.Debug, $"Directory cache size = {clampedDirCache} directories, file cache size = {clampedFileCache} files.");
+        }
+
         return FatContractErrorCode.NoError;
     }
 
@@ -172,18 +205,30 @@ public static class FatVolume
             return;
         }
 
+        string mountedName = diskName ?? string.Empty;
+        FatTrace.Log(FatTraceLevel.Info, $"Unmount of '{mountedName}' beginning.");
+
         BlockWriter writer = theBlockWriter!;
         try
         {
             writer.Shutdown();
             NonClusterCache.ValidateAllClean();
             ClusterCache.ValidateAllClean();
+
+            if (FatTrace.IsEnabled(FatTraceLevel.Info))
+            {
+                FatVolumeStatistics stats = GetStatistics();
+                FatTrace.Log(
+                    FatTraceLevel.Info,
+                    $"Unmount stats for '{mountedName}': reads={stats.ReadOperations} ({stats.SectorsRead} sectors), writes={stats.WriteOperations} ({stats.SectorsWritten} sectors), sectorCache(hits={stats.SectorCache.Hits}, misses={stats.SectorCache.Misses}, evictions={stats.SectorCache.Evictions}), clusterCache(hits={stats.ClusterCache.Hits}, misses={stats.ClusterCache.Misses}, evictions={stats.ClusterCache.Evictions}).");
+            }
         }
         finally
         {
             FatDirectory.ResetRootDirectory();
             writer.Dispose();
             theBlockWriter = null;
+            theDisk = null;
             NonClusterCache = null!;
             ClusterCache = null!;
             Fat = null!;
@@ -193,6 +238,8 @@ public static class FatVolume
             diskName = null;
             IsReadOnly = false;
         }
+
+        FatTrace.Log(FatTraceLevel.Info, $"Unmount of '{mountedName}' complete.");
     }
 
     public static FatDirectory OpenRootDirectory()
