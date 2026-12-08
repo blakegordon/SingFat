@@ -1,0 +1,379 @@
+namespace SingFat;
+
+/// <summary>
+/// Port of Singularity's static <c>FatVolume</c> lifecycle manager (<c>FatVolume.sg</c>).
+/// </summary>
+public static class FatVolume
+{
+    private static string? diskName;
+    private static BlockWriter? theBlockWriter;
+    private static BpbSummary? theBpbSummary;
+
+    public static bool IsMounted => theBpbSummary is not null;
+
+    public static bool IsReadOnly { get; private set; }
+
+    public static FatVersion FatVersion => BpbSummary.Version;
+
+    public static FatVolumeInfo Info
+    {
+        get
+        {
+            BpbSummary bpb = BpbSummary;
+            return new FatVolumeInfo(
+                diskName ?? string.Empty,
+                bpb.Version,
+                IsReadOnly,
+                (int)bpb.BytesPerSector,
+                (int)bpb.SectorsPerCluster,
+                (int)bpb.BytesPerCluster,
+                bpb.ClusterCount,
+                bpb.TotalSectors,
+                (int)bpb.NumberOfFats,
+                bpb.SectorsPerFat,
+                bpb.FirstFatSector,
+                (long)bpb.FirstClusterSector,
+                bpb.RootCluster,
+                (int)bpb.RootEntryCount,
+                bpb.RootDirectorySectors);
+        }
+    }
+
+    internal static Fat Fat
+    {
+        get => field ?? throw new InvalidOperationException("No FAT volume is mounted.");
+        private set;
+    }
+
+    internal static BlockCache NonClusterCache
+    {
+        get => field ?? throw new InvalidOperationException("No FAT volume is mounted.");
+        private set;
+    }
+
+    internal static BlockCache ClusterCache
+    {
+        get => field ?? throw new InvalidOperationException("No FAT volume is mounted.");
+        private set;
+    }
+
+    internal static BpbSummary BpbSummary =>
+        theBpbSummary ?? throw new InvalidOperationException("No FAT volume is mounted.");
+
+    internal static DirectoryCache DirectoryCache
+    {
+        get => field ?? throw new InvalidOperationException("No FAT volume is mounted.");
+        private set;
+    }
+
+    internal static FileCache FileCache
+    {
+        get => field ?? throw new InvalidOperationException("No FAT volume is mounted.");
+        private set;
+    }
+
+    private static BpbSummary? CreateBpbSummary(ReadOnlySpan<byte> sector0)
+    {
+        try
+        {
+            return new BpbSummary(sector0);
+        }
+        catch (BpbException)
+        {
+            return null;
+        }
+    }
+
+    public static FatContractErrorCode Mount(IBlockDevice device, FatMountSettings settings = default)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+
+        if (IsMounted)
+        {
+            return FatContractErrorCode.Busy;
+        }
+
+        int cacheMb = settings.CacheMegabytes > 0 ? settings.CacheMegabytes : FatMountSettings.DefaultCacheMegabytes;
+        int dirCacheSize = settings.DirectoryCacheSize > 0 ? settings.DirectoryCacheSize : FatMountSettings.DefaultDirectoryCacheSize;
+        int fileCacheSize = settings.FileCacheSize > 0 ? settings.FileCacheSize : FatMountSettings.DefaultFileCacheSize;
+        int writeQueueSize = Math.Clamp(settings.WriteQueueSize, 0, FatMountSettings.MaxWriteQueueSize);
+
+        var disk = new Disk(device);
+        byte[]? sector0 = disk.Read(0, 512);
+        if (sector0 is null)
+        {
+            return FatContractErrorCode.ReadFailed;
+        }
+
+        BpbSummary? summary = CreateBpbSummary(sector0);
+        if (summary is null)
+        {
+            return FatContractErrorCode.BadBpb;
+        }
+
+        if (summary.TotalSectors > disk.TotalSectors)
+        {
+            return FatContractErrorCode.BadBpb;
+        }
+
+        theBpbSummary = summary;
+        diskName = disk.Name;
+        IsReadOnly = settings.ReadOnly || (disk.DiskAttributes & DiskAttributes.ReadOnly) == DiskAttributes.ReadOnly;
+
+        theBlockWriter = new BlockWriter(disk, (uint)writeQueueSize, !IsReadOnly);
+
+        uint clampedCacheMb = (uint)Math.Min(cacheMb, FatMountSettings.MaxCacheMegabytes);
+        uint sectorCacheKb = clampedCacheMb * 1024 / 16;
+
+        NonClusterCache = new BlockCache(
+            new BlockCacheConfiguration(
+                0,
+                summary.BytesPerSector,
+                1,
+                (uint)summary.FirstClusterSector,
+                sectorCacheKb),
+            disk,
+            theBlockWriter);
+
+        uint clusterCacheKb = (clampedCacheMb * 1024) - sectorCacheKb;
+        uint clusterZeroOffset = 2 * summary.SectorsPerCluster;
+
+        ClusterCache = new BlockCache(
+            new BlockCacheConfiguration(
+                unchecked(summary.FirstClusterSector - clusterZeroOffset),
+                summary.BytesPerSector,
+                summary.SectorsPerCluster,
+                summary.ClusterCount + 2,
+                clusterCacheKb),
+            disk,
+            theBlockWriter);
+
+        Fat = summary.Version switch
+        {
+            FatVersion.Fat12 => new Fat12(NonClusterCache, summary),
+            FatVersion.Fat16 => new Fat16(NonClusterCache, summary),
+            FatVersion.Fat32 => new Fat32(NonClusterCache, summary),
+            _ => throw new InvalidOperationException($"Unsupported FAT version: {summary.Version}."),
+        };
+
+        uint clampedDirCache = (uint)Math.Min(dirCacheSize, FatMountSettings.MaxDirectoryCacheSize);
+        DirectoryCache = new DirectoryCache(clampedDirCache);
+
+        uint clampedFileCache = (uint)Math.Min(fileCacheSize, FatMountSettings.MaxFileCacheSize);
+        FileCache = new FileCache(clampedFileCache);
+
+        return FatContractErrorCode.NoError;
+    }
+
+    public static void Unmount()
+    {
+        if (!IsMounted)
+        {
+            return;
+        }
+
+        BlockWriter writer = theBlockWriter!;
+        try
+        {
+            writer.Shutdown();
+            NonClusterCache.ValidateAllClean();
+            ClusterCache.ValidateAllClean();
+        }
+        finally
+        {
+            FatDirectory.ResetRootDirectory();
+            writer.Dispose();
+            theBlockWriter = null;
+            NonClusterCache = null!;
+            ClusterCache = null!;
+            Fat = null!;
+            theBpbSummary = null;
+            FileCache = null!;
+            DirectoryCache = null!;
+            diskName = null;
+            IsReadOnly = false;
+        }
+    }
+
+    public static FatDirectory OpenRootDirectory()
+    {
+        EnsureMounted();
+        return FatDirectory.OpenRootDirectory();
+    }
+
+    public static FatResult<FatDirectory> OpenDirectory(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        EnsureMounted();
+        FatErrorCode error = PathOpen.GetDirectory(FatDirectory.OpenRootDirectory(), NormalizePath(path), out FatDirectory? dir);
+        return new FatResult<FatDirectory>(error, dir);
+    }
+
+    public static FatResult<FatFile> OpenFile(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        EnsureMounted();
+        FatErrorCode error = PathOpen.GetFile(FatDirectory.OpenRootDirectory(), NormalizePath(path), out FatFile? file);
+        return new FatResult<FatFile>(error, file);
+    }
+
+    public static FatResult<FsObject> OpenObject(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        EnsureMounted();
+        FatErrorCode error = PathOpen.GetFsObject(FatDirectory.OpenRootDirectory(), NormalizePath(path), out FsObject? obj);
+        return new FatResult<FsObject>(error, obj);
+    }
+
+    public static FatErrorCode CreateDirectory(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        EnsureMounted();
+        FatErrorCode error = PathOpen.GetTargetAndDirectory(
+            FatDirectory.OpenRootDirectory(),
+            NormalizePath(path),
+            out char[]? target,
+            out FatDirectory? parent);
+        if (error != FatErrorCode.NoError)
+        {
+            return error;
+        }
+
+        try
+        {
+            return parent!.CreateDirectory(target!);
+        }
+        finally
+        {
+            parent!.Close();
+        }
+    }
+
+    public static FatErrorCode CreateFile(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        EnsureMounted();
+        FatErrorCode error = PathOpen.GetTargetAndDirectory(
+            FatDirectory.OpenRootDirectory(),
+            NormalizePath(path),
+            out char[]? target,
+            out FatDirectory? parent);
+        if (error != FatErrorCode.NoError)
+        {
+            return error;
+        }
+
+        try
+        {
+            return parent!.CreateFile(target!);
+        }
+        finally
+        {
+            parent!.Close();
+        }
+    }
+
+    public static FatResult<FatFile> CreateAndOpenFile(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        EnsureMounted();
+        FatErrorCode error = PathOpen.GetTargetAndDirectory(
+            FatDirectory.OpenRootDirectory(),
+            NormalizePath(path),
+            out char[]? target,
+            out FatDirectory? parent);
+        if (error != FatErrorCode.NoError)
+        {
+            return new FatResult<FatFile>(error, null);
+        }
+
+        try
+        {
+            FatErrorCode createError = parent!.CreateAndOpenFile(target!, out FatFile? file);
+            return new FatResult<FatFile>(createError, file);
+        }
+        finally
+        {
+            parent!.Close();
+        }
+    }
+
+    public static FatErrorCode DeleteFile(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        EnsureMounted();
+        FatErrorCode error = PathOpen.GetTargetAndDirectory(
+            FatDirectory.OpenRootDirectory(),
+            NormalizePath(path),
+            out char[]? target,
+            out FatDirectory? parent);
+        if (error != FatErrorCode.NoError)
+        {
+            return error;
+        }
+
+        try
+        {
+            return parent!.DeleteFile(target!);
+        }
+        finally
+        {
+            parent!.Close();
+        }
+    }
+
+    public static FatErrorCode DeleteDirectory(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        EnsureMounted();
+        FatErrorCode error = PathOpen.GetTargetAndDirectory(
+            FatDirectory.OpenRootDirectory(),
+            NormalizePath(path),
+            out char[]? target,
+            out FatDirectory? parent);
+        if (error != FatErrorCode.NoError)
+        {
+            return error;
+        }
+
+        try
+        {
+            return parent!.DeleteDirectory(target!);
+        }
+        finally
+        {
+            parent!.Close();
+        }
+    }
+
+    public static FatResult<FatFileAttributes> GetAttributes(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        EnsureMounted();
+        FatResult<FsObject> opened = OpenObject(path);
+        if (!opened.IsSuccess)
+        {
+            return new FatResult<FatFileAttributes>(opened.Error, default);
+        }
+
+        try
+        {
+            return new FatResult<FatFileAttributes>(FatErrorCode.NoError, opened.Value!.GetAttributes());
+        }
+        finally
+        {
+            opened.Value!.CloseInstance();
+        }
+    }
+
+    private static void EnsureMounted()
+    {
+        if (!IsMounted)
+        {
+            throw new InvalidOperationException("No FAT volume is mounted.");
+        }
+    }
+
+    private static char[] NormalizePath(string path) =>
+        path.Replace('\\', PathUtils.Separator).ToCharArray();
+}

@@ -1,0 +1,39 @@
+# SingFat
+
+Minimal .NET 11 / C# 15 port of Microsoft Research's Singularity RDK 2.0 **FAT12 / FAT16 / FAT32** filesystem service (`Services/Fat/Fs` and `Services/Fat/Contracts`).
+
+## Projects
+
+- `src/SingFat`: Core FAT12/FAT16/FAT32 engine, formatter, LRU set-associative block cache, async/sync block writer, bitmap allocator, multi-level `BlockIndex`, open-addressing directory hash table, VFAT long-filename support, and pluggable `IBlockDevice` (`MemoryBlockDevice` and `FileBlockDevice`).
+- `src/SingFat.Cli`: Command-line utility for creating, formatting, inspecting, and manipulating FAT12/16/32 `.img` disk images.
+- `tests/SingFat.Tests`: xUnit test suite porting Singularity's `BitmapTest`, `BlockIndex` tests, `PathUtils` self-tests, and `ComponentTest` scenarios alongside FAT12/FAT16/FAT32 persistence tests.
+
+## Quick Start
+
+```powershell
+dotnet build
+dotnet test
+```
+
+### CLI Usage
+
+```powershell
+# Create and format a 40 MB FAT32 image
+dotnet run --project src/SingFat.Cli -- format demo.img --size-mb 40 --fat 32 --label SINGFAT --overwrite
+
+# Inspect volume metadata
+dotnet run --project src/SingFat.Cli -- info demo.img
+
+# Create directories, write files, list, read, stat, and delete
+dotnet run --project src/SingFat.Cli -- mkdir demo.img /docs
+dotnet run --project src/SingFat.Cli -- write demo.img "/docs/Hello Singularity.txt" "Hello from FAT32 on .NET 11!"
+dotnet run --project src/SingFat.Cli -- ls demo.img /docs
+dotnet run --project src/SingFat.Cli -- stat demo.img "/docs/Hello Singularity.txt"
+dotnet run --project src/SingFat.Cli -- cat demo.img "/docs/Hello Singularity.txt"
+```
+
+## Porting Notes
+
+- Preserves Singularity's static `FatVolume` architecture and internal algorithms (`Bitmap`, `OpenHash`, `DHashtable`, `BlockIndex`, `BlockCache`, `BlockWriter`, `Bpb`, `FsInfo32`, `Fat12`, `Fat16`, `Fat32`, `FatFormatter`, `DirectoryEntry`, `LongDirectoryEntry`, `FatFile`, `FatDirectory`, `PathUtils`, `PathOpen`).
+- Replaces Singularity's `DiskDeviceContract` IPC seam in `Disk.sg` with `IBlockDevice`, and Sing#'s `ExHeap`/`[Claims]` linear types and `ref` overlays with standard .NET `byte[]`/`char[]`, `MemoryMarshal`, and `BinaryPrimitives`.
+- Built with `net11.0`, nullable reference types, `EnforceCodeStyleInBuild`, `AnalysisModeDesign=All`, `AnalysisModeMaintainability=All`, and the `.editorconfig` rules from `Template` at **zero warnings**.

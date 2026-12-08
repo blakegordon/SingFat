@@ -1,0 +1,638 @@
+using System.Diagnostics;
+
+namespace SingFat;
+
+internal enum NodeState
+{
+    Unused = 0,
+    Clean = 1,
+    CleanBorrowed = 2,
+    Dirty = 3,
+    DirtyBorrowed = 4,
+    WritePending = 5,
+    ReadPending = 6,
+}
+
+internal struct BlockCacheNode(NodeState ns, ulong sectorId, byte[] blockData, int lruTicks)
+{
+    private byte[]? blockData = blockData;
+
+    internal NodeState State { get; private set; } = ns;
+
+    internal ulong SectorId { get; private set; } = sectorId;
+
+    internal int LruTicks { get; private set; } = lruTicks;
+
+    internal bool Acquired { get; private set; }
+
+    internal bool EnqueuedForWrite { get; private set; }
+
+    private static bool TransitionValid(NodeState oldState, NodeState newState) =>
+        (oldState, newState) switch
+        {
+            (NodeState.Unused, NodeState.ReadPending) => true,
+            (NodeState.Unused, NodeState.Dirty) => true,
+            (NodeState.ReadPending, NodeState.Clean) => true,
+            (NodeState.ReadPending, NodeState.CleanBorrowed) => true,
+            (NodeState.Clean, NodeState.CleanBorrowed) => true,
+            (NodeState.Clean, NodeState.Dirty) => true,
+            (NodeState.Clean, NodeState.ReadPending) => true,
+            (NodeState.CleanBorrowed, NodeState.Clean) => true,
+            (NodeState.CleanBorrowed, NodeState.Dirty) => true,
+            (NodeState.Dirty, NodeState.Dirty) => true,
+            (NodeState.Dirty, NodeState.DirtyBorrowed) => true,
+            (NodeState.Dirty, NodeState.WritePending) => true,
+            (NodeState.DirtyBorrowed, NodeState.Dirty) => true,
+            (NodeState.WritePending, NodeState.Clean) => true,
+            _ => false,
+        };
+
+    internal byte[] Acquire()
+    {
+        Debug.Assert(State is NodeState.Unused or NodeState.Clean or NodeState.Dirty);
+        Debug.Assert(blockData is not null);
+        byte[] bytes = blockData;
+        blockData = null;
+        Acquired = true;
+        return bytes;
+    }
+
+    internal void AcquiredTransition(NodeState newNodeState, int newLruTicks)
+    {
+        Debug.Assert(TransitionValid(State, newNodeState));
+        State = newNodeState;
+        LruTicks = newLruTicks;
+    }
+
+    internal void AcquiredSetSectorId(ulong newSectorId)
+    {
+        Debug.Assert(Acquired);
+        SectorId = newSectorId;
+    }
+
+    internal void MarkEnqueuedForWrite(bool enqueued) => EnqueuedForWrite = enqueued;
+
+    internal void Release(byte[] bytes, NodeState newNodeState, int newLruTicks)
+    {
+        Debug.Assert(TransitionValid(State, newNodeState));
+        Debug.Assert(newNodeState is NodeState.Unused or NodeState.Clean or NodeState.Dirty);
+
+        State = newNodeState;
+        LruTicks = newLruTicks;
+        Acquired = false;
+        blockData = bytes;
+    }
+}
+
+internal readonly struct BlockCacheConfiguration
+{
+    internal BlockCacheConfiguration(
+        ulong startSectorId,
+        uint bytesPerSector,
+        uint sectorsPerBlock,
+        uint totalBlocks,
+        uint maxCacheKb)
+    {
+        Debug.Assert(bytesPerSector != 0 && (bytesPerSector & (bytesPerSector - 1)) == 0);
+        Debug.Assert(sectorsPerBlock != 0 && (sectorsPerBlock & (sectorsPerBlock - 1)) == 0);
+        Debug.Assert(totalBlocks != 0);
+
+        StartSectorId = startSectorId;
+        BytesPerSector = bytesPerSector;
+        SectorsPerBlock = sectorsPerBlock;
+        TotalBlocks = totalBlocks;
+        MaxCacheKb = maxCacheKb;
+    }
+
+    internal ulong StartSectorId { get; }
+
+    internal uint BytesPerSector { get; }
+
+    internal uint SectorsPerBlock { get; }
+
+    internal uint BytesPerBlock => SectorsPerBlock * BytesPerSector;
+
+    internal uint TotalBlocks { get; }
+
+    internal uint MaxCacheKb { get; }
+}
+
+/// <summary>
+/// Port of Singularity's n-way set-associative LRU BlockCache.
+/// </summary>
+internal sealed class BlockCache : IBlockWriterUser
+{
+    private enum CandidateResult
+    {
+        FoundExact = 1,
+        FoundVictim = 2,
+        NodeBlocked = -1,
+        CacheLineBlocked = -2,
+    }
+
+    private readonly BlockCacheConfiguration config;
+    private readonly uint cacheStride;
+    private readonly uint cacheAssociativity;
+    private readonly BlockCacheNode[][] cache;
+    private readonly int[] cacheTicks;
+    private readonly Disk disk;
+    private readonly BlockWriter blockWriter;
+
+    internal BlockCache(BlockCacheConfiguration configuration, Disk disk, BlockWriter blockWriter)
+    {
+        config = configuration;
+        this.disk = disk;
+        this.blockWriter = blockWriter;
+
+        SizeCache(config, out cacheStride, out cacheAssociativity);
+
+        cache = new BlockCacheNode[cacheStride][];
+        cacheTicks = new int[cacheStride];
+
+        for (uint i = 0; i < cacheStride; i++)
+        {
+            var cacheLine = new BlockCacheNode[cacheAssociativity];
+            cache[i] = cacheLine;
+            cacheTicks[i] = 0;
+            for (uint j = 0; j < cacheAssociativity; j++)
+            {
+                cacheLine[j] = new BlockCacheNode(
+                    NodeState.Unused,
+                    0,
+                    new byte[config.BytesPerBlock],
+                    cacheTicks[i]);
+            }
+        }
+    }
+
+    internal ulong StartSectorId => config.StartSectorId;
+
+    internal uint TotalBlocks => config.TotalBlocks;
+
+    internal uint BytesPerBlock => config.BytesPerBlock;
+
+    private uint GetCacheLine(uint blockId)
+    {
+        Debug.Assert(blockId < TotalBlocks);
+        return blockId % cacheStride;
+    }
+
+    private ulong BlockToSectorId(uint blockId)
+    {
+        Debug.Assert(blockId < TotalBlocks);
+        return unchecked(config.StartSectorId + (blockId * (ulong)config.SectorsPerBlock));
+    }
+
+    private uint SectorToBlockId(ulong sectorId)
+    {
+        Debug.Assert((long)sectorId >= (long)StartSectorId);
+        return unchecked((uint)(sectorId - config.StartSectorId)) / config.SectorsPerBlock;
+    }
+
+    private static CandidateResult GetCandidateNode(
+        BlockCacheNode[] cacheLine,
+        int clockTicks,
+        ulong sectorId,
+        out int nodeIndex)
+    {
+        int freeIndex = -1;
+        int lruIndex = -1;
+        uint lastLruAge = 0;
+
+        for (int i = 0; i < cacheLine.Length; i++)
+        {
+            if (cacheLine[i].State == NodeState.Unused)
+            {
+                freeIndex = i;
+            }
+            else if (cacheLine[i].SectorId == sectorId)
+            {
+                nodeIndex = i;
+                return cacheLine[i].State is NodeState.Clean or NodeState.Dirty
+                    ? CandidateResult.FoundExact
+                    : CandidateResult.NodeBlocked;
+            }
+            else if (cacheLine[i].State == NodeState.Clean)
+            {
+                uint lruAge = unchecked((uint)(clockTicks - cacheLine[i].LruTicks));
+                if (lruIndex < 0 || lruAge > lastLruAge)
+                {
+                    lruIndex = i;
+                    lastLruAge = lruAge;
+                }
+            }
+        }
+
+        if (freeIndex >= 0)
+        {
+            nodeIndex = freeIndex;
+            return CandidateResult.FoundVictim;
+        }
+
+        if (lruIndex >= 0)
+        {
+            nodeIndex = lruIndex;
+            return CandidateResult.FoundVictim;
+        }
+
+        nodeIndex = -1;
+        return CandidateResult.CacheLineBlocked;
+    }
+
+    internal byte[] CreateBlockAndBeginQuickOperation(uint blockId, bool zeroBuffer)
+    {
+        uint line = GetCacheLine(blockId);
+        BlockCacheNode[] cacheLine = cache[line];
+        ulong sectorId = BlockToSectorId(blockId);
+
+        Monitor.Enter(cacheLine);
+        try
+        {
+            int nodeIndex;
+            CandidateResult cr;
+            for (; ; )
+            {
+                cr = GetCandidateNode(cacheLine, cacheTicks[line], sectorId, out nodeIndex);
+                if (cr == CandidateResult.NodeBlocked)
+                {
+                    Monitor.Wait(cacheLine);
+                    continue;
+                }
+
+                if (cr == CandidateResult.CacheLineBlocked)
+                {
+                    blockWriter.WakeUp();
+                    Monitor.Wait(cacheLine);
+                    continue;
+                }
+
+                break;
+            }
+
+            byte[] bytes = cacheLine[nodeIndex].Acquire();
+
+            if (cr == CandidateResult.FoundExact)
+            {
+                Debug.Assert(cacheLine[nodeIndex].SectorId == sectorId);
+                Debug.Assert(cacheLine[nodeIndex].State is NodeState.Clean or NodeState.Dirty);
+
+                if (cacheLine[nodeIndex].State == NodeState.Clean)
+                {
+                    cacheLine[nodeIndex].AcquiredTransition(NodeState.Dirty, cacheTicks[line]++);
+                }
+
+                if (zeroBuffer)
+                {
+                    Array.Clear(bytes);
+                }
+
+                cacheLine[nodeIndex].AcquiredTransition(NodeState.DirtyBorrowed, cacheTicks[line]++);
+            }
+            else
+            {
+                Debug.Assert(cr == CandidateResult.FoundVictim);
+                Debug.Assert(cacheLine[nodeIndex].State is NodeState.Clean or NodeState.Unused);
+
+                cacheLine[nodeIndex].AcquiredSetSectorId(sectorId);
+                cacheLine[nodeIndex].AcquiredTransition(NodeState.Dirty, cacheTicks[line]++);
+
+                if (zeroBuffer)
+                {
+                    Array.Clear(bytes);
+                }
+
+                cacheLine[nodeIndex].AcquiredTransition(NodeState.DirtyBorrowed, cacheTicks[line]++);
+            }
+
+            return bytes;
+        }
+        finally
+        {
+            Monitor.Exit(cacheLine);
+        }
+    }
+
+    internal byte[] BeginQuickBlockOperation(uint blockId)
+    {
+        uint line = GetCacheLine(blockId);
+        BlockCacheNode[] cacheLine = cache[line];
+        ulong sectorId = BlockToSectorId(blockId);
+
+        Monitor.Enter(cacheLine);
+
+        int nodeIndex;
+        CandidateResult cr;
+        for (; ; )
+        {
+            cr = GetCandidateNode(cacheLine, cacheTicks[line], sectorId, out nodeIndex);
+            if (cr == CandidateResult.NodeBlocked)
+            {
+                Monitor.Wait(cacheLine);
+                continue;
+            }
+
+            if (cr == CandidateResult.CacheLineBlocked)
+            {
+                blockWriter.WakeUp();
+                Monitor.Wait(cacheLine);
+                continue;
+            }
+
+            break;
+        }
+
+        byte[] bytes = cacheLine[nodeIndex].Acquire();
+
+        if (cr == CandidateResult.FoundExact)
+        {
+            Debug.Assert(cacheLine[nodeIndex].SectorId == sectorId);
+            Debug.Assert(cacheLine[nodeIndex].State is NodeState.Clean or NodeState.Dirty);
+
+            if (cacheLine[nodeIndex].State == NodeState.Clean)
+            {
+                cacheLine[nodeIndex].AcquiredTransition(NodeState.CleanBorrowed, cacheTicks[line]++);
+            }
+            else
+            {
+                cacheLine[nodeIndex].AcquiredTransition(NodeState.DirtyBorrowed, cacheTicks[line]++);
+            }
+
+            Monitor.Exit(cacheLine);
+            return bytes;
+        }
+
+        Debug.Assert(cr == CandidateResult.FoundVictim);
+        Debug.Assert(cacheLine[nodeIndex].State is NodeState.Clean or NodeState.Unused);
+
+        cacheLine[nodeIndex].AcquiredSetSectorId(sectorId);
+        cacheLine[nodeIndex].AcquiredTransition(NodeState.ReadPending, cacheTicks[line]++);
+        Monitor.Exit(cacheLine);
+
+        byte[]? inData = disk.Read(sectorId, bytes)
+            ?? throw new IOException($"Failed to read sector {sectorId}.");
+
+        Monitor.Enter(cacheLine);
+        cacheLine[nodeIndex].AcquiredTransition(NodeState.CleanBorrowed, cacheTicks[line]++);
+        Monitor.Exit(cacheLine);
+
+        return inData;
+    }
+
+    internal void EndQuickBlockOperation(uint blockId, byte[] blockData, bool dirtiedBuffer)
+    {
+        uint line = GetCacheLine(blockId);
+        BlockCacheNode[] cacheLine = cache[line];
+
+        Monitor.Enter(cacheLine);
+
+        CandidateResult cr = GetCandidateNode(
+            cacheLine,
+            cacheTicks[line],
+            BlockToSectorId(blockId),
+            out int nodeIndex);
+
+        Debug.Assert(cr == CandidateResult.NodeBlocked);
+        Debug.Assert(nodeIndex >= 0);
+        Debug.Assert(cacheLine[nodeIndex].Acquired);
+        Debug.Assert(cacheLine[nodeIndex].State is NodeState.CleanBorrowed or NodeState.DirtyBorrowed);
+
+        bool enqueueBlock = false;
+        NodeState newState;
+
+        if (cacheLine[nodeIndex].State == NodeState.CleanBorrowed)
+        {
+            if (dirtiedBuffer)
+            {
+                enqueueBlock = true;
+                newState = NodeState.Dirty;
+            }
+            else
+            {
+                newState = NodeState.Clean;
+            }
+        }
+        else
+        {
+            Debug.Assert(cacheLine[nodeIndex].State == NodeState.DirtyBorrowed);
+            newState = NodeState.Dirty;
+            if (!cacheLine[nodeIndex].EnqueuedForWrite)
+            {
+                enqueueBlock = true;
+            }
+        }
+
+        if (enqueueBlock)
+        {
+            cacheLine[nodeIndex].MarkEnqueuedForWrite(true);
+        }
+
+        ulong sectorId = cacheLine[nodeIndex].SectorId;
+        cacheLine[nodeIndex].Release(blockData, newState, cacheTicks[line]++);
+
+        if (enqueueBlock)
+        {
+            Monitor.PulseAll(cacheLine);
+            Monitor.Exit(cacheLine);
+            blockWriter.Enqueue(this, sectorId, nodeIndex);
+        }
+        else
+        {
+            Monitor.PulseAll(cacheLine);
+            Monitor.Exit(cacheLine);
+        }
+    }
+
+    internal void WriteEntireBlock(uint blockId, byte[] srcBuffer, int srcOffset)
+    {
+        Debug.Assert(blockId < TotalBlocks);
+        Debug.Assert(srcOffset >= 0);
+        Debug.Assert(srcOffset + BytesPerBlock <= srcBuffer.Length);
+
+        uint line = GetCacheLine(blockId);
+        BlockCacheNode[] cacheLine = cache[line];
+        ulong sectorId = BlockToSectorId(blockId);
+
+        Monitor.Enter(cacheLine);
+
+        int nodeIndex;
+        CandidateResult cr;
+        for (; ; )
+        {
+            cr = GetCandidateNode(cacheLine, cacheTicks[line], sectorId, out nodeIndex);
+            if (cr == CandidateResult.NodeBlocked)
+            {
+                Monitor.Wait(cacheLine);
+                continue;
+            }
+
+            if (cr == CandidateResult.CacheLineBlocked)
+            {
+                blockWriter.WakeUp();
+                Monitor.Wait(cacheLine);
+                continue;
+            }
+
+            break;
+        }
+
+        byte[] blockData = cacheLine[nodeIndex].Acquire();
+        bool enqueueBlock = !cacheLine[nodeIndex].EnqueuedForWrite;
+        if (enqueueBlock)
+        {
+            cacheLine[nodeIndex].MarkEnqueuedForWrite(true);
+        }
+
+        cacheLine[nodeIndex].AcquiredSetSectorId(sectorId);
+        Buffer.BlockCopy(srcBuffer, srcOffset, blockData, 0, (int)BytesPerBlock);
+        cacheLine[nodeIndex].Release(blockData, NodeState.Dirty, cacheTicks[line]++);
+
+        Monitor.PulseAll(cacheLine);
+        Monitor.Exit(cacheLine);
+
+        if (enqueueBlock)
+        {
+            blockWriter.Enqueue(this, sectorId, nodeIndex);
+        }
+    }
+
+    internal void ZeroBlock(uint blockId)
+    {
+        uint line = GetCacheLine(blockId);
+        BlockCacheNode[] cacheLine = cache[line];
+        ulong sectorId = BlockToSectorId(blockId);
+
+        Monitor.Enter(cacheLine);
+
+        int nodeIndex;
+        CandidateResult cr;
+        for (; ; )
+        {
+            cr = GetCandidateNode(cacheLine, cacheTicks[line], sectorId, out nodeIndex);
+            if (cr == CandidateResult.NodeBlocked)
+            {
+                Monitor.Wait(cacheLine);
+                continue;
+            }
+
+            if (cr == CandidateResult.CacheLineBlocked)
+            {
+                blockWriter.WakeUp();
+                Monitor.Wait(cacheLine);
+                continue;
+            }
+
+            break;
+        }
+
+        byte[] blockData = cacheLine[nodeIndex].Acquire();
+        bool enqueueBlock = !cacheLine[nodeIndex].EnqueuedForWrite;
+        if (enqueueBlock)
+        {
+            cacheLine[nodeIndex].MarkEnqueuedForWrite(true);
+        }
+
+        cacheLine[nodeIndex].AcquiredSetSectorId(sectorId);
+        Array.Clear(blockData, 0, (int)BytesPerBlock);
+        cacheLine[nodeIndex].Release(blockData, NodeState.Dirty, cacheTicks[line]++);
+
+        Monitor.PulseAll(cacheLine);
+        Monitor.Exit(cacheLine);
+
+        if (enqueueBlock)
+        {
+            blockWriter.Enqueue(this, sectorId, nodeIndex);
+        }
+    }
+
+    byte[] IBlockWriterUser.GetDataForWrite(ulong sectorId, int cookie)
+    {
+        uint line = GetCacheLine(SectorToBlockId(sectorId));
+        BlockCacheNode[] cacheLine = cache[line];
+
+        Monitor.Enter(cacheLine);
+        try
+        {
+            int nodeIndex = cookie;
+            Debug.Assert(nodeIndex >= 0 && nodeIndex < cacheLine.Length);
+            Debug.Assert(cacheLine[nodeIndex].SectorId == sectorId);
+            Debug.Assert(cacheLine[nodeIndex].State is NodeState.Dirty or NodeState.DirtyBorrowed);
+
+            while (cacheLine[nodeIndex].State == NodeState.DirtyBorrowed)
+            {
+                Monitor.Wait(cacheLine);
+            }
+
+            byte[] blockData = cacheLine[nodeIndex].Acquire();
+            cacheLine[nodeIndex].AcquiredTransition(NodeState.WritePending, cacheTicks[line]++);
+            return blockData;
+        }
+        finally
+        {
+            Monitor.Exit(cacheLine);
+        }
+    }
+
+    void IBlockWriterUser.WriteComplete(ulong sectorId, byte[] blockData, int cookie)
+    {
+        uint line = GetCacheLine(SectorToBlockId(sectorId));
+        BlockCacheNode[] cacheLine = cache[line];
+
+        Monitor.Enter(cacheLine);
+        try
+        {
+            int nodeIndex = cookie;
+            Debug.Assert(nodeIndex >= 0 && nodeIndex < cacheLine.Length);
+            Debug.Assert(cacheLine[nodeIndex].SectorId == sectorId);
+            Debug.Assert(cacheLine[nodeIndex].State == NodeState.WritePending);
+
+            cacheLine[nodeIndex].MarkEnqueuedForWrite(false);
+            cacheLine[nodeIndex].Release(blockData, NodeState.Clean, cacheTicks[line]++);
+            Monitor.PulseAll(cacheLine);
+        }
+        finally
+        {
+            Monitor.Exit(cacheLine);
+        }
+    }
+
+    internal void ValidateAllClean()
+    {
+        for (int line = 0; line < cache.Length; line++)
+        {
+            BlockCacheNode[] bcns = cache[line];
+            for (int i = 0; i < bcns.Length; i++)
+            {
+                if (bcns[i].State is not NodeState.Unused and not NodeState.Clean)
+                {
+                    throw new InvalidOperationException(
+                        $"BlockCache node[{line}][{i}] (sectorId {bcns[i].SectorId}) is not clean: {bcns[i].State}.");
+                }
+            }
+        }
+    }
+
+    private static void SizeCache(BlockCacheConfiguration config, out uint stride, out uint associativity)
+    {
+        uint maxBlocks = config.MaxCacheKb * 1024 / config.BytesPerBlock;
+        if (maxBlocks > config.TotalBlocks)
+        {
+            maxBlocks = config.TotalBlocks;
+        }
+
+        if (maxBlocks == 0)
+        {
+            stride = 1;
+            associativity = 1;
+        }
+        else
+        {
+            stride = 0;
+            associativity = 64;
+            while (stride == 0)
+            {
+                associativity /= 2;
+                stride = maxBlocks / associativity;
+            }
+        }
+    }
+}
