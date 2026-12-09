@@ -3,6 +3,7 @@ namespace SingFat;
 /// <summary>
 /// Method-entry tracing hook invoked by build-time IL instrumentation.
 /// Independent of <see cref="FatTrace"/> and silent by default when <see cref="Sink"/> is <see langword="null"/>.
+/// Port extension (no .sg counterpart); calls are woven in by tools/SingFat.MethodTracer after compilation.
 /// </summary>
 [ExcludeFromMethodTrace]
 public static class FatMethodTrace

@@ -402,6 +402,7 @@ internal sealed class Fat16(BlockCache theBlockCache, BpbSummary theBpbSummary) 
             int entriesPerSector = GetEntriesPerSector();
 
             byte[] blockData = blockCache.BeginQuickBlockOperation((uint)sector);
+            long remaining = TotalClusters;
 
             for (; ; )
             {
@@ -420,6 +421,13 @@ internal sealed class Fat16(BlockCache theBlockCache, BpbSummary theBpbSummary) 
                 cluster = oldValue;
                 if (cluster >= MaxClusters)
                 {
+                    break;
+                }
+
+                // Port addition: stop on corrupt links or cycles (see Fat32.LockedFreeChainInFat).
+                if (cluster < ReservedClusters || cluster >= TotalClusters || --remaining <= 0)
+                {
+                    FatTrace.Log(FatTraceLevel.Error, $"Fat16: corrupt cluster chain (next={cluster}); stopping free.");
                     break;
                 }
 
@@ -445,6 +453,7 @@ internal sealed class Fat16(BlockCache theBlockCache, BpbSummary theBpbSummary) 
             int entriesPerSector = GetEntriesPerSector();
 
             byte[] blockData = blockCache.BeginQuickBlockOperation((uint)sector);
+            long remaining = TotalClusters;
 
             for (; ; )
             {
@@ -454,6 +463,13 @@ internal sealed class Fat16(BlockCache theBlockCache, BpbSummary theBpbSummary) 
                 cluster = BinaryPrimitives.ReadUInt16LittleEndian(blockData.AsSpan(byteOffset));
                 if (cluster is < ReservedClusters or >= MaxClusters)
                 {
+                    break;
+                }
+
+                // Port addition: guard against out-of-range links and cycles in a damaged FAT.
+                if (cluster >= TotalClusters || --remaining <= 0)
+                {
+                    FatTrace.Log(FatTraceLevel.Error, $"Fat16: corrupt cluster chain from {firstCluster} (next={cluster}).");
                     break;
                 }
 

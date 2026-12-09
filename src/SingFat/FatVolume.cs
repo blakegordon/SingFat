@@ -75,6 +75,9 @@ public static class FatVolume
 
     public static string VolumeLabel => BpbSummary.VolumeLabel;
 
+    /// <summary>Volume serial number (BS_VolID) from the boot sector.</summary>
+    public static uint VolumeSerialNumber => BpbSummary.VolumeId;
+
     public static long TotalSpaceBytes => (long)BpbSummary.ClusterCount * BpbSummary.BytesPerCluster;
 
     public static long FreeSpaceBytes
@@ -444,13 +447,64 @@ public static class FatVolume
             return FatContractErrorCode.BadBpb;
         }
 
+        // Port limitation: Disk/BlockWriter address the device in 512-byte units, and the BPB's sector size must
+        // match the device's (otherwise every cache sector ID is multiplied by the wrong size and I/O lands at the
+        // wrong offsets). Refuse rather than silently misaddress the volume.
+        if (summary.BytesPerSector != Disk.BytesPerSector || device.BytesPerSector != Disk.BytesPerSector)
+        {
+            FatTrace.Log(
+                FatTraceLevel.Error,
+                $"Unsupported sector size on '{disk.Name}' (BPB {summary.BytesPerSector} B, device {device.BytesPerSector} B; only {Disk.BytesPerSector} B is supported).");
+            return FatContractErrorCode.BadBpb;
+        }
+
         theBpbSummary = summary;
         theDisk = disk;
         diskName = disk.Name;
         IsReadOnly = settings.ReadOnly || (disk.DiskAttributes & DiskAttributes.ReadOnly) == DiskAttributes.ReadOnly;
 
-        theBlockWriter = new BlockWriter(disk, (uint)writeQueueSize, !IsReadOnly);
+        var newWriter = new BlockWriter(disk, (uint)writeQueueSize, !IsReadOnly);
+        theBlockWriter = newWriter;
+        try
+        {
+            BuildCachesAndFat(summary, disk, newWriter, cacheMb, dirCacheSize, fileCacheSize, writeQueueSize);
+        }
+        catch
+        {
+            // Port addition: a failed mount (e.g. I/O error while scanning the FAT) used to leave IsMounted == true
+            // with a half-built volume and a live writer thread. Tear everything down before rethrowing.
+            ResetMountedState();
+            newWriter.Shutdown();
+            newWriter.Dispose();
+            throw;
+        }
 
+        return FatContractErrorCode.NoError;
+    }
+
+    private static void ResetMountedState()
+    {
+        theBlockWriter = null;
+        theDisk = null;
+        NonClusterCache = null!;
+        ClusterCache = null!;
+        Fat = null!;
+        theBpbSummary = null;
+        FileCache = null!;
+        DirectoryCache = null!;
+        diskName = null;
+        IsReadOnly = false;
+    }
+
+    private static void BuildCachesAndFat(
+        BpbSummary summary,
+        Disk disk,
+        BlockWriter writer,
+        int cacheMb,
+        int dirCacheSize,
+        int fileCacheSize,
+        int writeQueueSize)
+    {
         uint clampedCacheMb = (uint)Math.Min(cacheMb, FatMountSettings.MaxCacheMegabytes);
         uint totalCacheKb = clampedCacheMb * 1024;
         ulong nonClusterKb64 = ((summary.FirstClusterSector * summary.BytesPerSector) + 1023UL) / 1024UL;
@@ -465,7 +519,7 @@ public static class FatVolume
                 (uint)summary.FirstClusterSector,
                 sectorCacheKb),
             disk,
-            theBlockWriter);
+            writer);
 
         uint clusterCacheKb = totalCacheKb - sectorCacheKb;
         uint clusterZeroOffset = 2 * summary.SectorsPerCluster;
@@ -479,7 +533,7 @@ public static class FatVolume
                 summary.ClusterCount + 2,
                 clusterCacheKb),
             disk,
-            theBlockWriter);
+            writer);
 
         if (FatTrace.IsEnabled(FatTraceLevel.Info))
         {
@@ -506,8 +560,6 @@ public static class FatVolume
         {
             FatTrace.Log(FatTraceLevel.Debug, $"Directory cache size = {clampedDirCache} directories, file cache size = {clampedFileCache} files.");
         }
-
-        return FatContractErrorCode.NoError;
     }
 
     public static void Unmount()
@@ -545,16 +597,7 @@ public static class FatVolume
         {
             FatDirectory.ResetRootDirectory();
             writer.Dispose();
-            theBlockWriter = null;
-            theDisk = null;
-            NonClusterCache = null!;
-            ClusterCache = null!;
-            Fat = null!;
-            theBpbSummary = null;
-            FileCache = null!;
-            DirectoryCache = null!;
-            diskName = null;
-            IsReadOnly = false;
+            ResetMountedState();
         }
 
         FatTrace.Log(FatTraceLevel.Info, $"Unmount of '{mountedName}' complete.");

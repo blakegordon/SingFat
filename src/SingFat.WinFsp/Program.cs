@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Fsp;
 
 namespace SingFat.WinFsp;
@@ -160,11 +161,24 @@ internal static class Program
             }
 
             using var stopEvent = new ManualResetEventSlim(false);
+            using var cleanupDone = new ManualResetEventSlim(false);
             void OnCancel(object? sender, ConsoleCancelEventArgs e)
             {
                 e.Cancel = true;
                 stopEvent.Set();
             }
+
+            // Closing the console window (SIGHUP), logoff, or shutdown (SIGTERM) would otherwise kill the process
+            // without flushing queued writes or setting the FAT clean-shutdown bit. Windows allows a few seconds.
+            void OnTerminate(PosixSignalContext context)
+            {
+                context.Cancel = true;
+                stopEvent.Set();
+                _ = cleanupDone.Wait(TimeSpan.FromSeconds(4.5));
+            }
+
+            using PosixSignalRegistration sigHup = PosixSignalRegistration.Create(PosixSignal.SIGHUP, OnTerminate);
+            using PosixSignalRegistration sigTerm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, OnTerminate);
 
             Console.CancelKeyPress += OnCancel;
             try
@@ -183,6 +197,8 @@ internal static class Program
                 Console.CancelKeyPress -= OnCancel;
                 Console.WriteLine($"Unmounting {actualMount}...");
                 host.Unmount();
+                FatVolume.Unmount();
+                cleanupDone.Set();
             }
 
             return 0;

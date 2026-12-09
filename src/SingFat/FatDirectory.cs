@@ -217,6 +217,8 @@ public sealed class FatDirectory : FsObject
         }
     }
 
+    // Original bug (Directory.sg:296-311, LockedProvisionDirectory): grown directory clusters were not zeroed, so
+    // stale bytes on a pre-used disk appeared after the 0x00 end marker (CHKDSK: "trailing folder entries").
     private bool LockedProvisionDirectory(int requestedEntryCount)
     {
         Debug.Assert(requestedEntryCount <= MaxDirectoryEntryLimit);
@@ -1430,6 +1432,14 @@ public sealed class FatDirectory : FsObject
         Debug.Assert(fsObject.HasOneReference);
         Debug.Assert(!openFsObjects.ContainsKey(fsObject.ShortEntryOffset));
         openFsObjects.Add(fsObject.ShortEntryOffset, fsObject);
+
+        // Original bug (Directory.sg): an open child did not keep its parent alive, so the parent could be
+        // evicted from DirectoryCache and re-instantiated without knowledge of its open children (allowing an
+        // open file to be deleted or opened twice). The port pins the parent for as long as any child is open.
+        if (HasParent)
+        {
+            AddRef();
+        }
     }
 
     private FsObject? LockedLookupOpenFsObject(int shortEntryOffset) =>
@@ -1459,6 +1469,7 @@ public sealed class FatDirectory : FsObject
 
     internal void CloseOpenFsObject(FsObject fsObject)
     {
+        bool releaseParentPin = false;
         lock (dirLock)
         {
             fsObject.Release();
@@ -1466,7 +1477,15 @@ public sealed class FatDirectory : FsObject
             {
                 LockedRemoveOpenFsObject(fsObject);
                 LockedCacheClosedObject(fsObject);
+                releaseParentPin = HasParent;
             }
+        }
+
+        // Drop the pin taken in LockedAddOpenFsObject outside dirLock (parent locks are always taken before
+        // child locks elsewhere, so releasing child-then-parent while holding dirLock could deadlock).
+        if (releaseParentPin)
+        {
+            CloseInstance();
         }
     }
 
@@ -1544,6 +1563,8 @@ public sealed class FatDirectory : FsObject
         }
     }
 
+    // Original bug (Directory.sg, LockedGetName): compared an in-block (modulo) entry offset against an absolute
+    // entry offset, so names whose LFN entries spanned a block boundary were resolved incorrectly.
     private char[] LockedGetName(int absoluteShortEntryOffset)
     {
         ushort entryOffset = 0;
@@ -2070,6 +2091,8 @@ public sealed class FatDirectory : FsObject
         }
     }
 
+    // Original bug (Directory.sg): the static root directory instance was never reset on unmount, so a
+    // subsequent mount (of another volume) reused the previous volume's root. Called from FatVolume.Unmount.
     internal static void ResetRootDirectory()
     {
         lock (RootLock)

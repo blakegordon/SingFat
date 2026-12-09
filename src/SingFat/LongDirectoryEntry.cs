@@ -433,6 +433,8 @@ internal struct LongDirectoryEntry
         length = end - start + 1;
     }
 
+    // Original bug (LongDirectoryEntry.sg, GetExtensionStart): returned an index relative to 0 instead of adding the
+    // 'start' offset, so extensions were mis-detected for names not starting at index 0.
     private static int GetExtensionStart(char[] name, int start, int length)
     {
         int extension = start + length - 1;
@@ -450,7 +452,7 @@ internal struct LongDirectoryEntry
     }
 
     internal static bool ValidLongNameCharacter(char c) =>
-        c is '.' or '+' or ',' or ';' or '=' or '[' or ']' ||
+        c is '.' or '+' or ',' or ';' or '=' or '[' or ']' or > (char)0x7F ||
         DirectoryEntry.ValidShortNameCharacter(c);
 
     internal static bool ValidName(char[] longName)

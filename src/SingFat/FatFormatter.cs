@@ -375,6 +375,8 @@ public static class FatFormatter
         WriteToDisk(disk, GetSectorOfFat(fatVersion, diskSectors, 0, 0), sector);
     }
 
+    // Original bug (Format.sg, GetSanitizedVolumeLabel): tested buffer[start] (the output) instead of label[start]
+    // (the input) when trimming leading characters.
     private static char[] GetSanitizedVolumeLabel(string label)
     {
         char[] buffer = new char[DirectoryEntry.ShortNameEntryLength];

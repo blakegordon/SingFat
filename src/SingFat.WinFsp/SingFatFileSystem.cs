@@ -20,6 +20,7 @@ internal sealed class SingFatFileSystem : FileSystemBase
 
     private readonly byte[] defaultSecurityDescriptor;
     private readonly bool readOnly;
+    private readonly long mountFileTimeUtc = DateTime.UtcNow.ToFileTimeUtc();
     private readonly ConcurrentDictionary<string, bool> pendingDeletes = new(StringComparer.OrdinalIgnoreCase);
 
     internal SingFatFileSystem(bool readOnly)
@@ -98,8 +99,8 @@ internal sealed class SingFatFileSystem : FileSystemBase
         host.PassQueryDirectoryPattern = false;
         host.PostCleanupWhenModifiedOnly = true;
         host.FlushAndPurgeOnCleanup = true;
-        host.VolumeCreationTime = (ulong)FatEpochFileTimeUtc;
-        host.VolumeSerialNumber = 0x51464154; // "QFAT" / SingFat
+        host.VolumeCreationTime = (ulong)mountFileTimeUtc;
+        host.VolumeSerialNumber = FatVolume.VolumeSerialNumber;
         host.FileSystemName = $"SingFat-{info.Version}";
 
         return STATUS_SUCCESS;
@@ -267,17 +268,9 @@ internal sealed class SingFatFileSystem : FileSystemBase
         }
 
         FatFile file = created.Value!;
-        if (AllocationSize is > 0 and <= uint.MaxValue)
-        {
-            FatFileError preErr = file.Preallocate((long)AllocationSize);
-            if (preErr == FatFileError.NoSpace)
-            {
-                file.Close();
-                _ = FatVolume.DeleteFile(fatPath);
-                return STATUS_DISK_FULL;
-            }
-        }
 
+        // Note: AllocationSize is only a hint. FatFile.Preallocate also sets the file *size*, which would leave a
+        // writer that writes fewer bytes with a zero-filled (or stale) tail, so it is intentionally not used here.
         var fileHandle = new OpenHandle(fatPath, file);
         FileDesc = fileHandle;
         NormalizedName = FileName;
@@ -735,7 +728,10 @@ internal sealed class SingFatFileSystem : FileSystemBase
     {
         ulong clusterSize = (ulong)FatVolume.Info.BytesPerCluster;
         ulong allocSize = fileSize == 0 ? 0UL : (fileSize + clusterSize - 1) / clusterSize * clusterSize;
-        ulong epoch = (ulong)FatEpochFileTimeUtc;
+
+        // FAT has no directory entry (and therefore no timestamps) for the root; report the mount time instead of
+        // the 1980 epoch so Explorer doesn't show 12/31/1979.
+        ulong epoch = (ulong)mountFileTimeUtc;
 
         return new FspFileInfo
         {

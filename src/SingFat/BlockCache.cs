@@ -25,6 +25,9 @@ internal struct BlockCacheNode(NodeState ns, ulong sectorId, byte[] blockData, i
 
     internal bool Acquired { get; private set; }
 
+    // Port extension: not in BlockCache.sg. The original enqueued a block for writing while it was still
+    // DirtyBorrowed (CreateBlockAndBeginQuickOperation), which deadlocked the synchronous writer. The port defers
+    // enqueueing to EndQuickBlockOperation and uses this flag to avoid double-enqueueing.
     internal bool EnqueuedForWrite { get; private set; }
 
     private static bool TransitionValid(NodeState oldState, NodeState newState) =>
@@ -32,6 +35,7 @@ internal struct BlockCacheNode(NodeState ns, ulong sectorId, byte[] blockData, i
         {
             (NodeState.Unused, NodeState.ReadPending) => true,
             (NodeState.Unused, NodeState.Dirty) => true,
+            // Port extension: I/O failure rollback transitions (see RollbackFailedRead / WriteFailed).
             (NodeState.ReadPending, NodeState.Unused) => true,
             (NodeState.ReadPending, NodeState.Clean) => true,
             (NodeState.ReadPending, NodeState.CleanBorrowed) => true,
@@ -108,6 +112,7 @@ internal readonly struct BlockCacheConfiguration
 
     internal ulong StartSectorId { get; }
 
+    // Original bug (BlockCache.sg:200): this getter returned sectorsPerBlock instead of bytesPerSector.
     internal uint BytesPerSector { get; }
 
     internal uint SectorsPerBlock { get; }
@@ -131,6 +136,8 @@ internal sealed class BlockCache : IBlockWriterUser
         NodeBlocked = -1,
         CacheLineBlocked = -2,
     }
+
+    private const int CacheLineBlockedRetryMs = 250;
 
     private readonly string cacheName;
     private readonly BlockCacheConfiguration config;
@@ -411,7 +418,10 @@ internal sealed class BlockCache : IBlockWriterUser
                 if (cr == CandidateResult.CacheLineBlocked)
                 {
                     blockWriter.WakeUp();
-                    Monitor.Wait(cacheLine);
+
+                    // Timed wait (port addition): if every slot in the line is dirty but stranded off the write
+                    // queue after an I/O failure, nobody would ever pulse; re-check periodically instead of hanging.
+                    _ = Monitor.Wait(cacheLine, CacheLineBlockedRetryMs);
                     continue;
                 }
 
@@ -483,7 +493,7 @@ internal sealed class BlockCache : IBlockWriterUser
             if (cr == CandidateResult.CacheLineBlocked)
             {
                 blockWriter.WakeUp();
-                Monitor.Wait(cacheLine);
+                _ = Monitor.Wait(cacheLine, CacheLineBlockedRetryMs);
                 continue;
             }
 
@@ -541,6 +551,7 @@ internal sealed class BlockCache : IBlockWriterUser
         return inData;
     }
 
+    // Port extension (no .sg counterpart): undo ReadPending after a failed disk read so the slot isn't wedged.
     private void RollbackFailedRead(BlockCacheNode[] cacheLine, uint line, int nodeIndex, byte[] bytes)
     {
         Monitor.Enter(cacheLine);
@@ -648,7 +659,7 @@ internal sealed class BlockCache : IBlockWriterUser
             if (cr == CandidateResult.CacheLineBlocked)
             {
                 blockWriter.WakeUp();
-                Monitor.Wait(cacheLine);
+                _ = Monitor.Wait(cacheLine, CacheLineBlockedRetryMs);
                 continue;
             }
 
@@ -697,7 +708,7 @@ internal sealed class BlockCache : IBlockWriterUser
             if (cr == CandidateResult.CacheLineBlocked)
             {
                 blockWriter.WakeUp();
-                Monitor.Wait(cacheLine);
+                _ = Monitor.Wait(cacheLine, CacheLineBlockedRetryMs);
                 continue;
             }
 
@@ -804,6 +815,7 @@ internal sealed class BlockCache : IBlockWriterUser
         }
     }
 
+    // Port extension (no .sg counterpart): undo WritePending after a failed disk write, keeping the data Dirty.
     void IBlockWriterUser.WriteFailed(ulong sectorId, byte[] blockData, int cookie, bool keepEnqueued)
     {
         uint line = GetCacheLine(SectorToBlockId(sectorId));
@@ -847,6 +859,7 @@ internal sealed class BlockCache : IBlockWriterUser
         }
     }
 
+    // Port extension (no .sg counterpart): re-queue Dirty blocks that fell off the write queue after failures.
     internal void RequeueUnqueuedDirtyBlocks()
     {
         List<(ulong SectorId, int NodeIndex)>? toEnqueue = null;
@@ -881,6 +894,8 @@ internal sealed class BlockCache : IBlockWriterUser
         }
     }
 
+    // Original bug (BlockCache.sg:898): the check was "!= Unused && != Clean" written as "== Unused && == Clean",
+    // which could never be true, so dirty blocks at unmount were never detected.
     internal void ValidateAllClean()
     {
         for (int line = 0; line < cache.Length; line++)

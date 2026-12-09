@@ -98,15 +98,15 @@ public sealed class WindowsVolumeTests
     }
 
     [Theory]
-    [InlineData(5, true)]    // ERROR_ACCESS_DENIED
+    [InlineData(5, false)]   // ERROR_ACCESS_DENIED (real error; never unlock the volume for it)
     [InlineData(6, true)]    // ERROR_INVALID_HANDLE
     [InlineData(21, true)]   // ERROR_NOT_READY
-    [InlineData(31, true)]   // ERROR_GEN_FAILURE
-    [InlineData(995, true)]  // ERROR_OPERATION_ABORTED
-    [InlineData(1005, true)] // ERROR_UNRECOGNIZED_VOLUME
+    [InlineData(31, false)]  // ERROR_GEN_FAILURE (media error)
+    [InlineData(995, false)] // ERROR_OPERATION_ABORTED
+    [InlineData(1005, false)] // ERROR_UNRECOGNIZED_VOLUME
     [InlineData(1110, true)] // ERROR_MEDIA_CHANGED
     [InlineData(1112, true)] // ERROR_NO_MEDIA_IN_DRIVE
-    [InlineData(1117, true)] // ERROR_IO_DEVICE
+    [InlineData(1117, false)] // ERROR_IO_DEVICE (media error)
     [InlineData(1167, true)] // ERROR_DEVICE_NOT_CONNECTED
     [InlineData(0, false)]   // ERROR_SUCCESS / EOF
     [InlineData(34, false)]  // ERROR_WRONG_DISK

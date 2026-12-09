@@ -459,6 +459,8 @@ internal sealed class BpbSummary
 
     internal string VolumeLabel { get; }
 
+    internal uint VolumeId { get; }
+
     private static bool IsNonZeroPowerOfTwo(uint value) =>
         value != 0 && (value & (value - 1)) == 0;
 
@@ -523,6 +525,7 @@ internal sealed class BpbSummary
                     ? bpb.TotalSectors32
                     : throw new BpbException("Bad total sectors value in BPB.");
             VolumeLabel = bpb1x.VolumeLabel.Trim();
+            VolumeId = bpb1x.VolumeId;
         }
         else
         {
@@ -549,6 +552,7 @@ internal sealed class BpbSummary
 
             TotalSectors = bpb.TotalSectors32;
             VolumeLabel = bpb32.VolumeLabel.Trim();
+            VolumeId = bpb32.VolumeId;
         }
 
         RootEntryCount = bpb.RootEntryCount;
@@ -564,32 +568,51 @@ internal sealed class BpbSummary
 
         ClusterCount = (uint)((TotalSectors - FirstClusterSector) / SectorsPerCluster);
 
+        // FAT type is determined by cluster count alone (FAT spec section 3.5).
+        // Original bug (Bpb.sg): "ClusterCount < 65525 || FatSize16 != 0" mixed in layout and the FAT32 BPB with
+        // fewer than 65525 clusters (e.g. small 'mkfs.fat -F 32' images) was mounted as FAT16 and corrupted on the
+        // first write. The port refuses BPBs whose layout disagrees with the cluster-count-derived FAT type.
         if (ClusterCount < 4085)
         {
             Version = FatVersion.Fat12;
             FsInfoSector = 0;
             RootCluster = 0;
         }
-        else if (ClusterCount < 65525 || bpb.FatSize16 != 0)
+        else if (ClusterCount < 65525 || (bpb.FatSize16 != 0 && ClusterCount <= 65527))
         {
-            if (ClusterCount > 65527)
-            {
-                throw new BpbException("FAT16 partition with bad cluster count.");
-            }
-
             Version = FatVersion.Fat16;
             FsInfoSector = 0;
             RootCluster = 0;
         }
-        else if (ClusterCount < 0x0ffffff7)
+        else if (ClusterCount <= 0x0ffffff5)
         {
             Version = FatVersion.Fat32;
-            FsInfoSector = bpb32.FsInfoSector <= ReservedSectors ? bpb32.FsInfoSector : 0UL;
+            FsInfoSector = bpb32.FsInfoSector < ReservedSectors ? bpb32.FsInfoSector : 0UL;
             RootCluster = bpb32.RootCluster;
+            if (RootCluster < 2 || RootCluster > ClusterCount + 1)
+            {
+                throw new BpbException("FAT32 root cluster is out of range.");
+            }
         }
         else
         {
             throw new BpbException("Invalid cluster count.");
+        }
+
+        bool isFat32Layout = bpb.FatSize16 == 0;
+        if (isFat32Layout != (Version == FatVersion.Fat32))
+        {
+            throw new BpbException(
+                $"BPB layout ({(isFat32Layout ? "FAT32" : "FAT12/16")}) disagrees with cluster count {ClusterCount} ({Version}).");
+        }
+
+        // Port addition: make sure the FAT is large enough to describe every cluster, otherwise FAT reads and
+        // writes would run past the table into the next FAT copy or the data region.
+        uint bitsPerEntry = Version switch { FatVersion.Fat12 => 12u, FatVersion.Fat16 => 16u, _ => 32u };
+        ulong fatEntries = (ulong)SectorsPerFat * BytesPerSector * 8UL / bitsPerEntry;
+        if (fatEntries < (ulong)ClusterCount + 2)
+        {
+            throw new BpbException($"FAT is too small ({fatEntries} entries) for {ClusterCount} clusters.");
         }
     }
 }

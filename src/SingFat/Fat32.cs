@@ -75,6 +75,7 @@ internal sealed class Fat32(BlockCache theBlockCache, BpbSummary theBpbSummary) 
         private readonly BpbSummary bpbSummary;
         private readonly Bitmap bitmap;
         private uint preferredFat;
+        private int lastFsInfoFreeCount = -1;
 
         internal Fat32Internal(BlockCache theBlockCache, BpbSummary theBpbSummary)
         {
@@ -360,10 +361,11 @@ internal sealed class Fat32(BlockCache theBlockCache, BpbSummary theBpbSummary) 
                 return;
             }
 
+            // Original bug (Fat32.sg): the tail was freed before the new end-of-chain marker was written (and
+            // outside fatLock), leaving a window where the surviving chain pointed into free clusters. Write EOC
+            // first, as Fat12/Fat16 already do.
             bool okZap = index.Lookup(clusterLength, out int zap);
             Debug.Assert(okZap);
-            FreeChain(zap);
-            index.TruncateToLength(clusterLength);
 
             if (clusterLength > 0)
             {
@@ -374,6 +376,9 @@ internal sealed class Fat32(BlockCache theBlockCache, BpbSummary theBpbSummary) 
                     SetNext(newTail, EndOfChainMarker);
                 }
             }
+
+            FreeChain(zap);
+            index.TruncateToLength(clusterLength);
         }
 
         internal void FreeChain(int startCluster)
@@ -408,6 +413,7 @@ internal sealed class Fat32(BlockCache theBlockCache, BpbSummary theBpbSummary) 
             int entriesPerSector = GetEntriesPerSector();
 
             byte[] blockData = blockCache.BeginQuickBlockOperation((uint)sector);
+            long remaining = TotalClusters;
 
             for (; ; )
             {
@@ -426,6 +432,14 @@ internal sealed class Fat32(BlockCache theBlockCache, BpbSummary theBpbSummary) 
                 cluster = oldValue & ValueMask;
                 if (cluster >= MaxClusters)
                 {
+                    break;
+                }
+
+                // Port addition: stop on corrupt links (free/reserved/out-of-range) or cycles instead of freeing
+                // FAT[0..1], writing past the table, or looping forever.
+                if (cluster < ReservedClusters || cluster >= TotalClusters || --remaining <= 0)
+                {
+                    FatTrace.Log(FatTraceLevel.Error, $"Fat32: corrupt cluster chain (next={cluster}); stopping free.");
                     break;
                 }
 
@@ -451,6 +465,7 @@ internal sealed class Fat32(BlockCache theBlockCache, BpbSummary theBpbSummary) 
             int entriesPerSector = GetEntriesPerSector();
 
             byte[] blockData = blockCache.BeginQuickBlockOperation((uint)sector);
+            long remaining = TotalClusters;
 
             for (; ; )
             {
@@ -460,6 +475,13 @@ internal sealed class Fat32(BlockCache theBlockCache, BpbSummary theBpbSummary) 
                 cluster = BinaryPrimitives.ReadInt32LittleEndian(blockData.AsSpan(byteOffset)) & ValueMask;
                 if (cluster is < ReservedClusters or >= MaxClusters)
                 {
+                    break;
+                }
+
+                // Port addition: guard against out-of-range links and cycles in a damaged FAT.
+                if (cluster >= TotalClusters || --remaining <= 0)
+                {
+                    FatTrace.Log(FatTraceLevel.Error, $"Fat32: corrupt cluster chain from {firstCluster} (next={cluster}).");
                     break;
                 }
 
@@ -557,10 +579,24 @@ internal sealed class Fat32(BlockCache theBlockCache, BpbSummary theBpbSummary) 
             uint freeClusters;
             uint firstFreeCluster;
 
+            // Port optimization: the BlockWriter calls this on every 5-15 s tick. The original rescanned the whole
+            // allocation bitmap under fatLock and re-dirtied the FsInfo sector every time, so an idle (or read-only
+            // playback) mount kept writing to the device. Skip the scan when the free count hasn't changed, and only
+            // dirty the sector when a value actually differs.
             lock (fatLock)
             {
-                freeClusters = (uint)FreeClusters;
-                firstFreeCluster = (uint)Math.Max(0, FirstFreeCluster);
+                int currentFree = FreeClusters;
+                if (currentFree == lastFsInfoFreeCount)
+                {
+                    return;
+                }
+
+                freeClusters = (uint)currentFree;
+                int first = FirstFreeCluster;
+
+                // FAT spec section 5: 0xFFFFFFFF means "unknown / no hint" (the original wrote 0).
+                firstFreeCluster = first >= ReservedClusters ? (uint)first : 0xFFFFFFFFu;
+                lastFsInfoFreeCount = currentFree;
             }
 
             uint sectorId = (uint)bpbSummary.FsInfoSector;
@@ -573,15 +609,17 @@ internal sealed class Fat32(BlockCache theBlockCache, BpbSummary theBpbSummary) 
             byte[] sector = ncCache.BeginQuickBlockOperation(sectorId);
 
             ref FsInfo32 fs32 = ref MemoryMarshal.AsRef<FsInfo32>(sector);
-            Debug.Assert(fs32.ValidSignatures());
-            fs32.Initialize(freeClusters, firstFreeCluster);
-            Debug.Assert(fs32.ValidSignatures());
-            if (FatTrace.IsEnabled(FatTraceLevel.Debug))
+            bool changed = !fs32.ValidSignatures() || fs32.FreeCount != freeClusters || fs32.NextFree != firstFreeCluster;
+            if (changed)
             {
-                FatTrace.Log(FatTraceLevel.Debug, $"Fat32: updated FsInfo32 (freeClusters={freeClusters}, nextFree={firstFreeCluster}).");
+                fs32.Initialize(freeClusters, firstFreeCluster);
+                if (FatTrace.IsEnabled(FatTraceLevel.Debug))
+                {
+                    FatTrace.Log(FatTraceLevel.Debug, $"Fat32: updated FsInfo32 (freeClusters={freeClusters}, nextFree={firstFreeCluster}).");
+                }
             }
 
-            ncCache.EndQuickBlockOperation(sectorId, sector, true);
+            ncCache.EndQuickBlockOperation(sectorId, sector, changed);
         }
     }
 }

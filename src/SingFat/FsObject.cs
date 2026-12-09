@@ -29,9 +29,9 @@ public abstract class FsObject
 
     internal bool HasParent => parent is not null;
 
-    internal bool HasNoReferences => refcnt == 0;
+    internal bool HasNoReferences => Volatile.Read(ref refcnt) == 0;
 
-    internal bool HasOneReference => refcnt == 1;
+    internal bool HasOneReference => Volatile.Read(ref refcnt) == 1;
 
     internal int ShortEntryOffset { get; }
 
@@ -109,9 +109,9 @@ public abstract class FsObject
         }
     }
 
-    internal void AddRef() => refcnt++;
+    internal void AddRef() => Interlocked.Increment(ref refcnt);
 
-    internal void Release() => refcnt--;
+    internal void Release() => Interlocked.Decrement(ref refcnt);
 
     internal void CloseInstance() => parent?.CloseOpenFsObject(this);
 }

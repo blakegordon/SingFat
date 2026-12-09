@@ -701,14 +701,9 @@ internal static class Program
             return 2;
         }
 
-        byte[]? data = ReadBytesFromImage(args[0], args[1]);
-        if (data is null)
-        {
-            return 1;
-        }
-
-        Console.Write(Encoding.UTF8.GetString(data));
-        return 0;
+        // Write raw bytes (the old UTF-8 decode corrupted binary files).
+        using Stream stdout = Console.OpenStandardOutput();
+        return StreamFileFromImage(args[0], args[1], stdout, out _);
     }
 
     private static int RunGet(string[] args)
@@ -719,20 +714,28 @@ internal static class Program
             return 2;
         }
 
-        byte[]? data = ReadBytesFromImage(args[0], args[1]);
-        if (data is null)
+        int rc;
+        long copied;
+        using (FileStream output = File.Create(args[2]))
         {
-            return 1;
+            rc = StreamFileFromImage(args[0], args[1], output, out copied);
         }
 
-        File.WriteAllBytes(args[2], data);
-        TraceCli($"Extracted {data.Length} bytes from '{args[1]}' to '{args[2]}'.");
+        if (rc != 0)
+        {
+            File.Delete(args[2]);
+            return rc;
+        }
+
+        TraceCli($"Extracted {copied} bytes from '{args[1]}' to '{args[2]}'.");
         return 0;
     }
 
-    private static byte[]? ReadBytesFromImage(string imagePath, string fatPath)
+    // Streams in 1 MiB chunks so files up to the FAT 4 GiB limit work (the old version allocated
+    // new byte[file.Length], which fails above 2 GiB).
+    private static int StreamFileFromImage(string imagePath, string fatPath, Stream destination, out long bytesCopied)
     {
-        byte[]? result = null;
+        long total = 0;
         int rc = WithMountedImage(imagePath, readOnly: true, () =>
         {
             FatResult<FatFile> opened = FatVolume.OpenFile(fatPath);
@@ -745,23 +748,22 @@ internal static class Program
             try
             {
                 FatFile file = opened.Value!;
-                byte[] buffer = new byte[file.Length];
-                long offset = 0;
-                while (offset < buffer.Length)
+                byte[] buffer = new byte[1024 * 1024];
+                while (total < file.Length)
                 {
-                    int chunk = (int)Math.Min(65536, buffer.Length - offset);
-                    FatIoResult read = file.Read(buffer, (int)offset, offset, chunk);
+                    int chunk = (int)Math.Min(buffer.Length, file.Length - total);
+                    FatIoResult read = file.Read(buffer, 0, total, chunk);
                     if (!read.IsSuccess || read.BytesTransferred == 0)
                     {
                         Console.Error.WriteLine($"Read failed for '{fatPath}': {read.Error}");
                         return 1;
                     }
 
-                    offset += read.BytesTransferred;
+                    destination.Write(buffer, 0, read.BytesTransferred);
+                    total += read.BytesTransferred;
                 }
 
-                TraceCli($"Read {buffer.Length} bytes from '{fatPath}'.");
-                result = buffer;
+                TraceCli($"Read {total} bytes from '{fatPath}'.");
                 return 0;
             }
             finally
@@ -770,7 +772,8 @@ internal static class Program
             }
         });
 
-        return rc == 0 ? result : null;
+        bytesCopied = total;
+        return rc;
     }
 
     private static int RunRm(string[] args)

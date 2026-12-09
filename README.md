@@ -1,10 +1,14 @@
 # SingFat
 
-Minimal .NET 11 / C# 15 port of Microsoft Research's Singularity RDK 2.0 **FAT12 / FAT16 / FAT32** filesystem service (`Services/Fat/Fs` and `Services/Fat/Contracts`).
+A learning-oriented .NET 11 / C# 15 port of Microsoft Research's Singularity RDK 2.0 **FAT12 / FAT16 / FAT32** filesystem service (`Services/Fat/Fs` and `Services/Fat/Contracts`).
+
+It began as a minimal, structure-preserving port: every `.sg` class still has a C# counterpart with the same name and algorithm. It has since grown raw USB volume support, write coalescing, I/O failure recovery, diagnostics, and a WinFsp drive-letter host.
+
+**Start with [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).** It has the layer diagram, the cache slot state machine, the lock order, and tables of every **original Singularity bug fixed by the port** and every **port extension**. In code, these are marked with `// Original bug (...)` and `// Port extension` / `// Port addition` / `// Port optimization` comments (`git grep "Original bug"`).
 
 ## Projects
 
-- `src/SingFat`: Core FAT12/FAT16/FAT32 engine, formatter, LRU set-associative block cache, async/sync block writer, bitmap allocator, multi-level `BlockIndex`, open-addressing directory hash table, VFAT long-filename support, and pluggable `IBlockDevice` (`MemoryBlockDevice` and `FileBlockDevice`).
+- `src/SingFat`: Core FAT12/FAT16/FAT32 engine, formatter, LRU set-associative block cache, async/sync block writer, bitmap allocator, multi-level `BlockIndex`, open-addressing directory hash table, VFAT long-filename support, and pluggable `IBlockDevice` (`MemoryBlockDevice`, `FileBlockDevice`, and `WindowsVolumeBlockDevice` for raw USB/removable volumes).
 - `src/SingFat.Cli`: Command-line utility for creating, formatting, inspecting, and manipulating FAT12/16/32 `.img` disk images.
 - `src/SingFat.WinFsp`: Windows user-mode filesystem host (powered by [WinFsp](https://winfsp.dev/)) that mounts any `SingFat` `.img` or removable USB drive as a live Windows drive letter (`S:\`) for File Explorer, PowerShell, `mpv`, and any other Windows app.
 - `tests/SingFat.Tests`: xUnit test suite porting Singularity's `BitmapTest`, `BlockIndex` tests, `PathUtils` self-tests, and `ComponentTest` scenarios alongside FAT12/FAT16/FAT32 persistence tests.
@@ -80,3 +84,11 @@ While `SingFat.WinFsp` is running in an interactive terminal, press single hotke
 - Preserves Singularity's static `FatVolume` architecture and internal algorithms (`Bitmap`, `OpenHash`, `DHashtable`, `BlockIndex`, `BlockCache`, `BlockWriter`, `Bpb`, `FsInfo32`, `Fat12`, `Fat16`, `Fat32`, `FatFormatter`, `DirectoryEntry`, `LongDirectoryEntry`, `FatFile`, `FatDirectory`, `PathUtils`, `PathOpen`).
 - Replaces Singularity's `DiskDeviceContract` IPC seam in `Disk.sg` with `IBlockDevice`, and Sing#'s `ExHeap`/`[Claims]` linear types and `ref` overlays with standard .NET `byte[]`/`char[]`, `MemoryMarshal`, and `BinaryPrimitives`.
 - Built with `net11.0`, nullable reference types, `EnforceCodeStyleInBuild`, `AnalysisModeDesign=All`, `AnalysisModeMaintainability=All`, and the `.editorconfig` rules from `Template` at **zero warnings**.
+- See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full list of original bugs fixed, port extensions, and Sing# → .NET construct mappings.
+
+## Known Limitations
+
+- Only 512-byte sectors are supported (4Kn devices / 4K-sector images are refused at mount).
+- WinFsp host: no rename/move, timestamps and attributes can't be set, and callbacks are serialized (`Synchronized = true`).
+- Reads issue one disk I/O per cluster with no read-ahead (cold sequential reads from a USB 2.0 stick run at ~6 MB/s).
+- The method tracer is woven into Release builds too, which adds a small cost to every method even when tracing is off.

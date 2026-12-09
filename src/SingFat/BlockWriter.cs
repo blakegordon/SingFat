@@ -72,9 +72,18 @@ internal sealed class BlockWriter : IDisposable
     private readonly bool writesAllowed;
 
     private volatile bool shutdown;
+    private volatile bool strandedDirtyBlocks;
     private Thread? worker;
     private bool diskDirtied;
     private bool disposed;
+    private long writebackErrors;
+
+    // Port addition: number of drained batches currently being written by some thread. FlushQueue waits for this
+    // to reach zero so FatVolume.Flush() cannot call FlushFileBuffers while another thread's batch is mid-write.
+    private readonly object inFlightGate = new();
+    private int inFlightBatches;
+
+    internal long WritebackErrors => Interlocked.Read(ref writebackErrors);
 
     internal BlockWriter(Disk theDisk, uint maxQueueLength, bool areWritesAllowed)
     {
@@ -89,6 +98,9 @@ internal sealed class BlockWriter : IDisposable
         }
     }
 
+    // Original bug (BlockWriter.sg, Shutdown): racy shutdown flag handling and no final drain in synchronous mode,
+    // so the last writes (and the clean-shutdown bit) could be lost. The port sets the flag under queueLock, joins
+    // the worker, then drains the queue before marking the volume clean.
     internal void Shutdown()
     {
         lock (queueLock)
@@ -140,6 +152,15 @@ internal sealed class BlockWriter : IDisposable
                     fat32.UpdateFsInfo32();
                 }
 
+                // Port addition: blocks that failed to write and could not be re-queued (queue full) stay Dirty but
+                // off the queue; put them back so they are not stranded until the next explicit Flush/Unmount.
+                if (strandedDirtyBlocks)
+                {
+                    strandedDirtyBlocks = false;
+                    FatVolume.NonClusterCache.RequeueUnqueuedDirtyBlocks();
+                    FatVolume.ClusterCache.RequeueUnqueuedDirtyBlocks();
+                }
+
                 _ = FlushQueue();
             }
             catch (IOException ex)
@@ -170,12 +191,41 @@ internal sealed class BlockWriter : IDisposable
 
             if (drained > 0)
             {
-                WriteBatch(batch, drained);
+                WriteBatchTracked(batch, drained);
                 totalDone += drained;
             }
         }
 
+        lock (inFlightGate)
+        {
+            while (inFlightBatches > 0)
+            {
+                _ = Monitor.Wait(inFlightGate);
+            }
+        }
+
         return totalDone;
+    }
+
+    private void WriteBatchTracked(BlockWriteRequest[] batch, int count)
+    {
+        lock (inFlightGate)
+        {
+            inFlightBatches++;
+        }
+
+        try
+        {
+            WriteBatch(batch, count);
+        }
+        finally
+        {
+            lock (inFlightGate)
+            {
+                inFlightBatches--;
+                Monitor.PulseAll(inFlightGate);
+            }
+        }
     }
 
     private void EnsureDiskMarkedDirty()
@@ -258,6 +308,7 @@ internal sealed class BlockWriter : IDisposable
         if (!reEnqueued)
         {
             user.ClearEnqueuedForWrite(sectorId, cookie);
+            strandedDirtyBlocks = true;
         }
     }
 
@@ -318,6 +369,7 @@ internal sealed class BlockWriter : IDisposable
             {
                 BlockWriteRequest req = batch[runStart + k];
                 req.User.ClearEnqueuedForWrite(req.SectorId, req.UserCookie);
+                strandedDirtyBlocks = true;
             }
         }
 
@@ -327,10 +379,13 @@ internal sealed class BlockWriter : IDisposable
             {
                 BlockWriteRequest req = batch[remainingStart + j];
                 req.User.ClearEnqueuedForWrite(req.SectorId, req.UserCookie);
+                strandedDirtyBlocks = true;
             }
         }
     }
 
+    // Port extension: answers the TODO in BlockWriter.sg:244-251. Batches are sorted by LBA and contiguous blocks are
+    // merged into single writes of up to MaxCoalescedWriteBytes (the original wrote one block per request).
     private void WriteBatch(BlockWriteRequest[] batch, int count)
     {
         Debug.Assert(writesAllowed);
@@ -495,10 +550,27 @@ internal sealed class BlockWriter : IDisposable
                     $"BlockWriter: queue full, flushing sorted batch of {drained} blocks synchronously.");
             }
 
-            WriteBatch(overflowBatch, drained);
+            WriteBatchOnCallerThread(overflowBatch, drained);
         }
 
         return true;
+    }
+
+    private void WriteBatchOnCallerThread(BlockWriteRequest[] batch, int count)
+    {
+        // Original design issue: when the queue is full, the batch is written on the thread that is enqueuing a
+        // block, i.e. in the middle of some unrelated FAT/directory/file update holding its locks. Throwing an
+        // IOException from here (for other blocks) would abandon that update half-done (e.g. a half-linked chain).
+        // The failed blocks are already rolled back to Dirty and re-queued, so log and let Flush/Unmount retry.
+        try
+        {
+            WriteBatchTracked(batch, count);
+        }
+        catch (IOException ex)
+        {
+            _ = Interlocked.Increment(ref writebackErrors);
+            FatTrace.Log(FatTraceLevel.Error, $"BlockWriter: background write-back failed (will retry on flush): {ex.Message}");
+        }
     }
 
     internal int QueueCapacity => requestQueue.MaxLength;

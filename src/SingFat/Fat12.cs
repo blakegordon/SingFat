@@ -248,6 +248,7 @@ internal sealed class Fat12(BlockCache theBlockCache, BpbSummary theBpbSummary) 
 
         private void LockedFreeChain(int startCluster)
         {
+            long remaining = TotalClusters;
             do
             {
                 if (!GetNext(startCluster, out int nextCluster))
@@ -258,7 +259,14 @@ internal sealed class Fat12(BlockCache theBlockCache, BpbSummary theBpbSummary) 
                 bitmap.Free(startCluster, 1);
                 SetNext(startCluster, UnallocatedMarker);
                 startCluster = nextCluster;
-                Debug.Assert(startCluster >= ReservedClusters);
+
+                // Port addition: stop on corrupt links or cycles (see Fat32.LockedFreeChainInFat).
+                if (startCluster < MaxClusters &&
+                    (startCluster < ReservedClusters || startCluster >= TotalClusters || --remaining <= 0))
+                {
+                    FatTrace.Log(FatTraceLevel.Error, $"Fat12: corrupt cluster chain (next={startCluster}); stopping free.");
+                    break;
+                }
             } while (startCluster < MaxClusters);
         }
 
@@ -269,12 +277,14 @@ internal sealed class Fat12(BlockCache theBlockCache, BpbSummary theBpbSummary) 
 
             int totalClusters = TotalClusters;
             int cluster = firstCluster;
+            int remaining = totalClusters;
             do
             {
                 index.Append(cluster);
             } while (GetNext(cluster, out cluster) &&
                      cluster >= ReservedClusters &&
-                     cluster < totalClusters);
+                     cluster < totalClusters &&
+                     --remaining > 0);
         }
 
         private void GetNextInFat(uint fat, int cluster, out int next)

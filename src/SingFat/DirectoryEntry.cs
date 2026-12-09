@@ -194,6 +194,8 @@ internal struct DirectoryEntry
         private set => fileSize = ByteOrder.HostToLittleEndian(value);
     }
 
+    // Original bug (DirectoryEntry.sg, MutableAttributes): the setter cleared the Directory/Archive bits instead of
+    // preserving them, so updating ReadOnly/Hidden/System on a directory turned it into a file.
     internal byte MutableAttributes
     {
         readonly get => (byte)(attribute & AttributeMutable);
@@ -365,10 +367,13 @@ internal struct DirectoryEntry
         return false;
     }
 
+    // Original bug (DirectoryEntry.sg): any char above 127 was accepted, and later narrowed with a (byte) cast,
+    // so U+4E00 became 0x00 (end-of-directory marker) and U+05E5 became 0xE5 (deleted marker). '|' (0x7C) was
+    // also missing from the invalid set. Short names are now restricted to printable ASCII (FAT spec section 6.1).
     internal static bool ValidShortNameCharacter(char c) =>
-        c is > (char)127 or not (< (char)0x20 or (char)0x22 or (>= (char)0x2a and <= (char)0x2c) or
+        c is >= (char)0x20 and <= (char)0x7E and not ((char)0x22 or (>= (char)0x2a and <= (char)0x2c) or
             (char)0x2e or (char)0x2f or (>= (char)0x3a and <= (char)0x3f) or
-            (>= (char)0x5b and <= (char)0x5d));
+            (>= (char)0x5b and <= (char)0x5d) or (char)0x7c);
 
     internal static bool ValidShortName(char[] name)
     {
@@ -478,6 +483,12 @@ internal struct DirectoryEntry
         name08 = (byte)char.ToUpperInvariant(shortNameEntry[8]);
         name09 = (byte)char.ToUpperInvariant(shortNameEntry[9]);
         name10 = (byte)char.ToUpperInvariant(shortNameEntry[10]);
+
+        // FAT spec section 6.1: a leading 0xE5 is stored as 0x05 so the entry is not mistaken for a deleted one.
+        if (name00 == 0xE5)
+        {
+            name00 = 0x05;
+        }
     }
 
     internal void PackShortName(char[] validShortName)

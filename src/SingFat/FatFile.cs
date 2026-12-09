@@ -13,6 +13,7 @@ public sealed class FatFile : FsObject
     private readonly BlockIndex blockIndex = new();
     private readonly byte attributes;
     private uint bytes;
+    private DateOnly lastAccessDateRecorded;
 
     internal FatFile(
         FatDirectory parent,
@@ -285,7 +286,14 @@ public sealed class FatFile : FsObject
                 clusterRemain = (int)Math.Min(BytesPerCluster, (uint)bytesToRead);
                 clusterNumber++;
             }
+        }
 
+        // Port optimization: FAT stores only a last-access *date*. The original took the parent's dirLock and
+        // touched the directory block on every read; only do that the first time this instance is read each day.
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        if (today != lastAccessDateRecorded)
+        {
+            lastAccessDateRecorded = today;
             UpdateLastAccessTime();
         }
 

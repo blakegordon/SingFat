@@ -11,6 +11,7 @@ namespace SingFat;
 /// <summary>
 /// Windows raw-volume <see cref="IBlockDevice"/> targeting a drive-letter partition (such as <c>\\.\E:</c>)
 /// with removable/USB safety guards, <c>FSCTL_LOCK_VOLUME</c>/<c>FSCTL_DISMOUNT_VOLUME</c>, and sector-aligned I/O.
+/// Port extension (no .sg counterpart), including Win32 error logging and handle reopen after sleep/hibernate.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
@@ -36,16 +37,11 @@ public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
     private const uint FsctlUnlockVolume = 0x0009001C;
     private const uint FsctlDismountVolume = 0x00090020;
 
-    private const int ErrorInvalidFunction = 1;
     private const int ErrorAccessDenied = 5;
     private const int ErrorInvalidHandle = 6;
     private const int ErrorNotReady = 21;
-    private const int ErrorGenFailure = 31;
-    private const int ErrorOperationAborted = 995;
-    private const int ErrorUnrecognizedVolume = 1005;
     private const int ErrorMediaChanged = 1110;
     private const int ErrorNoMediaInDrive = 1112;
-    private const int ErrorIoDevice = 1117;
     private const int ErrorDeviceNotConnected = 1167;
 
     private const int BusTypeUsb = 7;
@@ -440,18 +436,15 @@ public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
         }
     }
 
+    // Only errors that mean "this handle (or the device behind it) went away" trigger a reopen. Genuine media errors
+    // (ERROR_GEN_FAILURE, ERROR_IO_DEVICE, ERROR_ACCESS_DENIED, ...) are reported as-is: reopening for them would
+    // briefly unlock the volume and give Windows' own FAT driver a chance to remount it underneath us.
     internal static bool IsRecoverableHandleError(int win32Error) =>
         win32Error is
-            ErrorInvalidFunction or
-            ErrorAccessDenied or
             ErrorInvalidHandle or
             ErrorNotReady or
-            ErrorGenFailure or
-            ErrorOperationAborted or
-            ErrorUnrecognizedVolume or
             ErrorMediaChanged or
             ErrorNoMediaInDrive or
-            ErrorIoDevice or
             ErrorDeviceNotConnected;
 
     private void CaptureBootSectorSnapshot()
@@ -650,7 +643,8 @@ public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
                 }
 
                 if (newDetails.BytesPerSector != VolumeDetails.BytesPerSector ||
-                    newDetails.TotalSectors != VolumeDetails.TotalSectors)
+                    newDetails.TotalSectors != VolumeDetails.TotalSectors ||
+                    newDetails.StartSector != VolumeDetails.StartSector)
                 {
                     FatTrace.Log(
                         FatTraceLevel.Error,
