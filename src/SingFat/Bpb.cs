@@ -457,6 +457,8 @@ internal sealed class BpbSummary
 
     internal uint TotalSectors { get; }
 
+    internal string VolumeLabel { get; }
+
     private static bool IsNonZeroPowerOfTwo(uint value) =>
         value != 0 && (value & (value - 1)) == 0;
 
@@ -520,6 +522,7 @@ internal sealed class BpbSummary
                 : bpb.TotalSectors32 != 0
                     ? bpb.TotalSectors32
                     : throw new BpbException("Bad total sectors value in BPB.");
+            VolumeLabel = bpb1x.VolumeLabel.Trim();
         }
         else
         {
@@ -545,6 +548,7 @@ internal sealed class BpbSummary
             }
 
             TotalSectors = bpb.TotalSectors32;
+            VolumeLabel = bpb32.VolumeLabel.Trim();
         }
 
         RootEntryCount = bpb.RootEntryCount;

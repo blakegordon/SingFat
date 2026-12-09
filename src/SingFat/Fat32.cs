@@ -47,7 +47,7 @@ internal sealed class Fat32(BlockCache theBlockCache, BpbSummary theBpbSummary) 
 
     internal int FirstFreeCluster => fatInternal.FirstFreeCluster;
 
-    internal int FreeClusters => fatInternal.FreeClusters;
+    internal override int FreeClusters => fatInternal.FreeClusters;
 
     internal override int TotalClusters => fatInternal.TotalClusters;
 

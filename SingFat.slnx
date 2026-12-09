@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/SingFat/SingFat.csproj" />
     <Project Path="src/SingFat.Cli/SingFat.Cli.csproj" />
+    <Project Path="src/SingFat.WinFsp/SingFat.WinFsp.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/SingFat.Tests/SingFat.Tests.csproj" />

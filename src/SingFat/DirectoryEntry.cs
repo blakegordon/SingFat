@@ -341,7 +341,7 @@ internal struct DirectoryEntry
         bool updated = UpdateWriteTime();
         if (FirstCluster != firstCluster)
         {
-            Debug.Assert(FirstCluster == 0);
+            Debug.Assert(FirstCluster == 0 || firstCluster == 0);
             FirstCluster = firstCluster;
             updated = true;
         }

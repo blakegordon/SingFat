@@ -73,6 +73,29 @@ public static class FatVolume
         private set;
     }
 
+    public static string VolumeLabel => BpbSummary.VolumeLabel;
+
+    public static long TotalSpaceBytes => (long)BpbSummary.ClusterCount * BpbSummary.BytesPerCluster;
+
+    public static long FreeSpaceBytes
+    {
+        get
+        {
+            EnsureMounted();
+            return Math.Max(0, Fat.FreeClusters) * BpbSummary.BytesPerCluster;
+        }
+    }
+
+    public static void Flush()
+    {
+        EnsureMounted();
+        if (!IsReadOnly)
+        {
+            _ = theBlockWriter!.FlushQueue();
+            theDisk!.Flush();
+        }
+    }
+
     public static FatVolumeStatistics GetStatistics()
     {
         EnsureMounted();

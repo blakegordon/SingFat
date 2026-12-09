@@ -45,6 +45,8 @@ internal sealed class Fat12(BlockCache theBlockCache, BpbSummary theBpbSummary) 
 
     internal override int TotalClusters => fatInternal.TotalClusters;
 
+    internal override int FreeClusters => fatInternal.FreeClusters;
+
     internal override int EndOfChain => Fat12Internal.EndOfChain;
 
     internal override int BadCluster => Fat12Internal.BadCluster;
@@ -85,6 +87,8 @@ internal sealed class Fat12(BlockCache theBlockCache, BpbSummary theBpbSummary) 
         internal bool HardError { get; set; }
 
         internal int TotalClusters => (int)bpbSummary.ClusterCount + ReservedClusters;
+
+        internal int FreeClusters => bitmap.FreeCount;
 
         internal static int EndOfChain => EndOfChainMarker;
 

@@ -132,6 +132,80 @@ public sealed class FatFile : FsObject
         return FatFileError.NoError;
     }
 
+    /// <summary>
+    /// Resizes the file to <paramref name="newLength"/> bytes, zero-filling newly extended regions
+    /// or freeing trailing clusters when truncating.
+    /// </summary>
+    public FatFileError SetLength(long newLength)
+    {
+        if (FatVolume.IsReadOnly || IsReadOnly)
+        {
+            return FatFileError.ReadOnly;
+        }
+
+        if (newLength is < 0 or > MaxFileBytes)
+        {
+            return FatFileError.BadFileOffset;
+        }
+
+        lock (fileLock)
+        {
+            uint targetBytes = (uint)newLength;
+            if (targetBytes == bytes)
+            {
+                return FatFileError.NoError;
+            }
+
+            uint oldBytes = bytes;
+            if (targetBytes > oldBytes)
+            {
+                if (blockIndex.Count == 0)
+                {
+                    if (!LockedAllocateFileSpace(targetBytes))
+                    {
+                        return FatFileError.NoSpace;
+                    }
+                }
+                else if (!LockedGrowFileSpace(targetBytes))
+                {
+                    return FatFileError.NoSpace;
+                }
+
+                bytes = targetBytes;
+                LockedZeroFileRegion(oldBytes, targetBytes - oldBytes);
+
+                if (oldBytes == 0u)
+                {
+                    UpdateFirstCluster((uint)FirstCluster);
+                }
+
+                UpdateFileSize(bytes);
+            }
+            else
+            {
+                int newClusterCount = targetBytes == 0u
+                    ? 0
+                    : (int)((targetBytes + BytesPerCluster - 1) / BytesPerCluster);
+
+                if (newClusterCount < blockIndex.Count)
+                {
+                    FatVolume.Fat.TruncateChain(blockIndex, newClusterCount);
+                }
+
+                bytes = targetBytes;
+                if (targetBytes == 0u)
+                {
+                    UpdateFirstCluster(0u);
+                }
+
+                UpdateFileSize(bytes);
+            }
+        }
+
+        Debug.Assert(blockIndex.Count == (bytes + BytesPerCluster - 1) / BytesPerCluster);
+        return FatFileError.NoError;
+    }
+
     public FatIoResult Write(byte[] srcBuffer, int srcOffset, long fileOffset, int bytesToWrite)
     {
         ArgumentNullException.ThrowIfNull(srcBuffer);

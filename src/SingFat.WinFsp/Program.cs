@@ -1,0 +1,208 @@
+using System.Globalization;
+using Fsp;
+
+namespace SingFat.WinFsp;
+
+internal static class Program
+{
+    public static int Main(string[] args)
+    {
+        if (args.Length == 0 || args[0] is "-h" or "--help" or "-?" or "/?")
+        {
+            PrintUsage();
+            return 0;
+        }
+
+        bool readOnly = true;
+        var traceLevel = FatTraceLevel.None;
+        bool traceMethods = false;
+        bool winfspDebug = false;
+        int cacheMb = FatMountSettings.DefaultCacheMegabytes;
+        int writeQueue = FatMountSettings.DefaultWriteQueueSize;
+        List<string> positionals = [];
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            switch (arg)
+            {
+                case "--rw":
+                case "--read-write":
+                    readOnly = false;
+                    break;
+                case "--ro":
+                case "--read-only":
+                    readOnly = true;
+                    break;
+                case "-v":
+                case "--verbose":
+                    if (traceLevel < FatTraceLevel.Info)
+                    {
+                        traceLevel = FatTraceLevel.Info;
+                    }
+
+                    break;
+                case "-vv":
+                case "--debug":
+                    traceLevel = FatTraceLevel.Debug;
+                    break;
+                case "-m":
+                case "--trace-methods":
+                    traceMethods = true;
+                    break;
+                case "--winfsp-debug":
+                    winfspDebug = true;
+                    break;
+                case "--cache-mb" when i + 1 < args.Length:
+                    cacheMb = int.Parse(args[++i], CultureInfo.InvariantCulture);
+                    break;
+                case "--write-queue" when i + 1 < args.Length:
+                    writeQueue = int.Parse(args[++i], CultureInfo.InvariantCulture);
+                    break;
+                default:
+                    positionals.Add(arg);
+                    break;
+            }
+        }
+
+        if (positionals.Count != 2)
+        {
+            PrintUsage();
+            return 2;
+        }
+
+        string targetPath = positionals[0];
+        string mountPoint = positionals[1];
+
+        if (traceLevel != FatTraceLevel.None)
+        {
+            FatTrace.MinimumLevel = traceLevel;
+            FatTrace.Sink = static (level, message) =>
+                Console.Error.WriteLine($"[{level.ToString().ToUpperInvariant()}] {message}");
+        }
+
+        if (traceMethods)
+        {
+            FatMethodTrace.Sink = static (typeName, methodName) =>
+                Console.Error.WriteLine($"{typeName}.{methodName}");
+        }
+
+        try
+        {
+            return MountAndServe(targetPath, mountPoint, readOnly, cacheMb, writeQueue, winfspDebug);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            Console.Error.WriteLine($"Error: {ex.Message}");
+            return 1;
+        }
+        finally
+        {
+            FatTrace.Sink = null;
+            FatTrace.MinimumLevel = FatTraceLevel.Debug;
+            FatMethodTrace.Sink = null;
+        }
+    }
+
+    private static int MountAndServe(
+        string targetPath,
+        string mountPoint,
+        bool readOnly,
+        int cacheMb,
+        int writeQueue,
+        bool winfspDebug)
+    {
+        using IBlockDevice device = WindowsVolumeBlockDevice.TryNormalizeDriveVolumePath(targetPath, out _, out _, out _)
+            ? WindowsVolumeBlockDevice.Open(targetPath, readOnly: readOnly)
+            : FileBlockDevice.Open(targetPath, readOnly: readOnly);
+
+        var mountSettings = new FatMountSettings(
+            ReadOnly: readOnly,
+            CacheMegabytes: cacheMb,
+            WriteQueueSize: writeQueue);
+
+        FatContractErrorCode mountError = FatVolume.Mount(device, mountSettings);
+        if (mountError != FatContractErrorCode.NoError)
+        {
+            Console.Error.WriteLine($"SingFat mount failed: {mountError}");
+            return 1;
+        }
+
+        try
+        {
+            if (winfspDebug)
+            {
+                _ = FileSystemHost.SetDebugLogFile("-");
+            }
+
+            var fs = new SingFatFileSystem(readOnly);
+            using var host = new FileSystemHost(fs);
+
+            uint debugFlags = winfspDebug ? uint.MaxValue : 0u;
+            int status = host.Mount(mountPoint, null, true, debugFlags);
+            if (status < 0)
+            {
+                Console.Error.WriteLine(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"WinFsp mount failed on '{mountPoint}' (NTSTATUS 0x{(uint)status:X8}). Make sure the drive letter is free and WinFsp is installed."));
+                return 1;
+            }
+
+            string actualMount = host.MountPoint() ?? mountPoint;
+            FatVolumeInfo info = FatVolume.Info;
+            string modeLabel = readOnly ? "read-only" : "read-write";
+
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"Mounted '{device.Name}' ({info.Version}, label '{FatVolume.VolumeLabel}', {modeLabel}) on {actualMount}"));
+            Console.WriteLine("Press Ctrl+C to unmount cleanly.");
+
+            using var stopEvent = new ManualResetEventSlim(false);
+            void OnCancel(object? sender, ConsoleCancelEventArgs e)
+            {
+                e.Cancel = true;
+                stopEvent.Set();
+            }
+
+            Console.CancelKeyPress += OnCancel;
+            try
+            {
+                stopEvent.Wait();
+            }
+            finally
+            {
+                Console.CancelKeyPress -= OnCancel;
+                Console.WriteLine($"Unmounting {actualMount}...");
+                host.Unmount();
+            }
+
+            return 0;
+        }
+        finally
+        {
+            FatVolume.Unmount();
+        }
+    }
+
+    private static void PrintUsage()
+    {
+        Console.WriteLine("SingFat.WinFsp - Mount a SingFat volume (.img or USB drive) as a real Windows drive via WinFsp");
+        Console.WriteLine();
+        Console.WriteLine("Usage:");
+        Console.WriteLine("  SingFat.WinFsp <target> <mountpoint> [options]");
+        Console.WriteLine();
+        Console.WriteLine("Arguments:");
+        Console.WriteLine("  <target>            FAT .img file path OR Windows drive letter (e.g. D: or \\\\.\\D:)");
+        Console.WriteLine("  <mountpoint>        Free Windows drive letter (e.g. S:) or '*' for auto-assigned drive");
+        Console.WriteLine();
+        Console.WriteLine("Options:");
+        Console.WriteLine("  --ro, --read-only   Mount read-only (default; safe alongside mounted USB drives)");
+        Console.WriteLine("  --rw, --read-write  Mount read-write (locks & dismounts raw USB target while mounted)");
+        Console.WriteLine($"  --cache-mb <MB>     Block cache size in MiB (default: {FatMountSettings.DefaultCacheMegabytes})");
+        Console.WriteLine($"  --write-queue <N>   Async write-behind queue depth (default: {FatMountSettings.DefaultWriteQueueSize})");
+        Console.WriteLine("  -v, --verbose       Trace SingFat mount/unmount & cache/I/O stats to stderr");
+        Console.WriteLine("  -vv, --debug        Trace SingFat per-sector/FAT details to stderr");
+        Console.WriteLine("  -m, --trace-methods Print ClassName.MethodName on every SingFat method entry");
+        Console.WriteLine("  --winfsp-debug      Enable WinFsp native IRP debug log to stderr");
+    }
+}

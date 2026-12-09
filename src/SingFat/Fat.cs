@@ -30,6 +30,8 @@ internal abstract class Fat
 
     internal abstract int TotalClusters { get; }
 
+    internal abstract int FreeClusters { get; }
+
     internal abstract int EndOfChain { get; }
 
     internal abstract int BadCluster { get; }

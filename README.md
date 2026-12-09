@@ -6,6 +6,7 @@ Minimal .NET 11 / C# 15 port of Microsoft Research's Singularity RDK 2.0 **FAT12
 
 - `src/SingFat`: Core FAT12/FAT16/FAT32 engine, formatter, LRU set-associative block cache, async/sync block writer, bitmap allocator, multi-level `BlockIndex`, open-addressing directory hash table, VFAT long-filename support, and pluggable `IBlockDevice` (`MemoryBlockDevice` and `FileBlockDevice`).
 - `src/SingFat.Cli`: Command-line utility for creating, formatting, inspecting, and manipulating FAT12/16/32 `.img` disk images.
+- `src/SingFat.WinFsp`: Windows user-mode filesystem host (powered by [WinFsp](https://winfsp.dev/)) that mounts any `SingFat` `.img` or removable USB drive as a live Windows drive letter (`S:\`) for File Explorer, PowerShell, `mpv`, and any other Windows app.
 - `tests/SingFat.Tests`: xUnit test suite porting Singularity's `BitmapTest`, `BlockIndex` tests, `PathUtils` self-tests, and `ComponentTest` scenarios alongside FAT12/FAT16/FAT32 persistence tests.
 - `tools/SingFat.MethodTracer`: Build-time `Mono.Cecil` IL weaver wired into `SingFat.csproj` (`AfterTargets="CoreCompile"`) to emit zero-clutter `FatMethodTrace` entry hooks with no runtime dependency on `Mono.Cecil`.
 
@@ -55,6 +56,21 @@ dotnet run --project src/SingFat.Cli -- -v copy E: "C:\path\to\*.txt" /docs --ov
 dotnet run --project src/SingFat.Cli -- -v copy E: "C:\path\to\myfolder" / -r
 dotnet run --project src/SingFat.Cli -- info E:
 dotnet run --project src/SingFat.Cli -- ls E: /
+```
+
+### Mounting as a Live Windows Drive Letter (`S:\`) via WinFsp
+
+With [WinFsp](https://winfsp.dev/) installed (`winget install --id WinFsp.WinFsp --exact --override "ADDLOCAL=ALL /qb"`), you can mount any `.img` file or raw USB stick as a live Windows drive letter backed 100% by `SingFat` in user mode:
+
+```powershell
+# Mount a raw USB drive (or demo.img) read-only as S: (press Ctrl+C to unmount)
+dotnet run --project src/SingFat.WinFsp -- -v D: S:
+
+# In another terminal, play videos directly from SingFat in mpv or browse S:\ in Explorer!
+mpv.exe "S:\480P_2000K_133252581.mp4"
+
+# Mount an .img file read-write as S:
+dotnet run --project src/SingFat.WinFsp -- demo.img S: --rw
 ```
 
 ## Porting Notes

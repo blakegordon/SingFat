@@ -184,6 +184,48 @@ public sealed class CoalescingAndPreallocateTests : IDisposable
         FatVolume.Unmount();
     }
 
+    [Fact]
+    public void SetLengthAndVolumeSpaceHelpersWorkAcrossGrowAndTruncate()
+    {
+        using var device = new MemoryBlockDevice(16384, "setlength-fat16");
+        Assert.Equal(
+            FatContractErrorCode.NoError,
+            FatFormatter.Format(device, "WINFSPT", new FatFormatSettings(FatFormatType.Fat16, 16384)));
+
+        Assert.Equal(FatContractErrorCode.NoError, FatVolume.Mount(device, new FatMountSettings(CacheMegabytes: 4)));
+        Assert.Equal("WINFSPT", FatVolume.VolumeLabel);
+        Assert.True(FatVolume.TotalSpaceBytes > 0);
+        long initialFree = FatVolume.FreeSpaceBytes;
+        Assert.Equal(FatVolume.TotalSpaceBytes, initialFree);
+
+        FatResult<FatFile> created = FatVolume.CreateAndOpenFile("/resize.bin");
+        Assert.True(created.IsSuccess);
+        FatFile file = created.Value!;
+
+        byte[] header = [1, 2, 3, 4, 5, 6, 7, 8];
+        Assert.True(file.Write(header, 0, 0, header.Length).IsSuccess);
+        Assert.Equal(FatFileError.NoError, file.SetLength(10000));
+        Assert.Equal(10000, file.Length);
+        Assert.True(FatVolume.FreeSpaceBytes < initialFree);
+
+        // Extended bytes must be zero-filled.
+        byte[] verify = new byte[10000];
+        Assert.True(file.Read(verify, 0, 0, verify.Length).IsSuccess);
+        Assert.Equal(header, verify[..8]);
+        Assert.All(verify[8..], b => Assert.Equal((byte)0, b));
+
+        // Truncate back down to 4 bytes, then to 0 bytes (reclaiming all clusters).
+        Assert.Equal(FatFileError.NoError, file.SetLength(4));
+        Assert.Equal(4, file.Length);
+        Assert.Equal(FatFileError.NoError, file.SetLength(0));
+        Assert.Equal(0, file.Length);
+
+        FatVolume.Flush();
+        file.Close();
+        Assert.Equal(initialFree, FatVolume.FreeSpaceBytes);
+        FatVolume.Unmount();
+    }
+
     private static long MeasureWriteOps(byte[] payload, int writeQueueSize)
     {
         using var device = new MemoryBlockDevice(70000, $"bench-q{writeQueueSize}");

@@ -46,6 +46,8 @@ internal sealed class Fat16(BlockCache theBlockCache, BpbSummary theBpbSummary) 
 
     internal override int TotalClusters => fatInternal.TotalClusters;
 
+    internal override int FreeClusters => fatInternal.FreeClusters;
+
     internal override int EndOfChain => Fat16Internal.EndOfChain;
 
     internal override int BadCluster => Fat16Internal.BadCluster;
@@ -119,6 +121,8 @@ internal sealed class Fat16(BlockCache theBlockCache, BpbSummary theBpbSummary) 
         }
 
         internal int TotalClusters => (int)bpbSummary.ClusterCount + ReservedClusters;
+
+        internal int FreeClusters => bitmap.FreeCount;
 
         internal static int EndOfChain => EndOfChainMarker;
 
