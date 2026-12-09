@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SingFat\SingFat.csproj" />
+    <ProjectReference Include="..\..\src\SingFat.Cli\SingFat.Cli.csproj" />
   </ItemGroup>
 
   <ItemGroup>

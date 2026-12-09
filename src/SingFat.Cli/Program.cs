@@ -45,7 +45,7 @@ internal static class Program
                 "RMDIR" => RunRmdir(remaining[1..]),
                 "WRITE" => RunWriteText(remaining[1..]),
                 "CAT" => RunCat(remaining[1..]),
-                "PUT" => RunPut(remaining[1..]),
+                "PUT" or "COPY" or "CP" => RunPut(remaining[1..]),
                 "GET" => RunGet(remaining[1..]),
                 "RM" => RunRm(remaining[1..]),
                 _ => UnknownCommand(remaining[0]),
@@ -156,7 +156,7 @@ internal static class Program
         Console.WriteLine("  singfat rmdir <target> <path>");
         Console.WriteLine("  singfat write <target> <fat-path> <text>");
         Console.WriteLine("  singfat cat <target> <fat-path>");
-        Console.WriteLine("  singfat put <target> <host-file> <fat-path>");
+        Console.WriteLine("  singfat put <target> <host-source...> <fat-dest> [-r | --recursive] [--overwrite]   (aliases: copy, cp)");
         Console.WriteLine("  singfat get <target> <fat-path> <host-file>");
         Console.WriteLine("  singfat rm <target> <fat-path>");
     }
@@ -552,15 +552,60 @@ internal static class Program
 
     private static int RunPut(string[] args)
     {
-        if (args.Length != 3)
+        bool recursive = false;
+        bool overwrite = false;
+        List<string> positionals = [];
+
+        foreach (string arg in args)
         {
-            Console.Error.WriteLine("Usage: singfat put <image> <host-file> <fat-path>");
+            if (arg is "-r" or "--recursive")
+            {
+                recursive = true;
+                continue;
+            }
+
+            if (arg is "--overwrite")
+            {
+                overwrite = true;
+                continue;
+            }
+
+            positionals.Add(arg);
+        }
+
+        if (positionals.Count < 3)
+        {
+            Console.Error.WriteLine("Usage: singfat copy <target> <host-source...> <fat-dest> [-r | --recursive] [--overwrite]");
             return 2;
         }
 
-        byte[] bytes = File.ReadAllBytes(args[1]);
-        TraceCli($"Read {bytes.Length} bytes from host file '{args[1]}'.");
-        return WriteBytesToImage(args[0], args[2], bytes);
+        string target = positionals[0];
+        string fatDest = positionals[^1];
+        string[] hostSources = [.. positionals.GetRange(1, positionals.Count - 2)];
+
+        // Fail fast before opening/locking the target image or raw USB volume.
+        HostCopy.ValidateHostSources(hostSources, recursive);
+
+        return WithMountedImage(target, readOnly: false, () =>
+        {
+            HostCopySummary summary = HostCopy.CopyToMountedVolume(
+                hostSources,
+                fatDest,
+                recursive,
+                overwrite,
+                onItemCopied: TraceCli);
+
+            double seconds = summary.Elapsed.TotalSeconds;
+            double mibPerSec = seconds > 0.0 ? summary.BytesCopied / (1024.0 * 1024.0) / seconds : 0.0;
+            string dirNote = summary.DirectoriesCreated > 0
+                ? string.Create(CultureInfo.InvariantCulture, $", {summary.DirectoriesCreated} {(summary.DirectoriesCreated == 1 ? "directory" : "directories")} created")
+                : string.Empty;
+
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"Copied {summary.FilesCopied} {(summary.FilesCopied == 1 ? "file" : "files")} ({summary.BytesCopied:N0} bytes{dirNote}) to '{fatDest}' in {summary.Elapsed.TotalMilliseconds:F1} ms ({mibPerSec:F2} MiB/s)."));
+            return 0;
+        });
     }
 
     private static int WriteBytesToImage(string imagePath, string fatPath, byte[] data) =>

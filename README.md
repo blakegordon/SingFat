@@ -49,11 +49,12 @@ dotnet run --project src/SingFat.Cli -- probe E:
 # 2. Format the USB drive directly with SingFat (prompts for 'FORMAT E:' confirmation)
 dotnet run --project src/SingFat.Cli -- -v format E: --label SINGUSB
 
-# 3. Create files directly on the raw USB volume (then browse E:\ in Windows Explorer!)
-dotnet run --project src/SingFat.Cli -- mkdir E: /singularity
-dotnet run --project src/SingFat.Cli -- write E: "/singularity/hello.txt" "Formatted by Singularity FAT on .NET 11!"
+# 3. Copy files or whole folders from Windows onto the raw USB volume via SingFat (then browse E:\ in Explorer!)
+dotnet run --project src/SingFat.Cli -- -v copy E: "C:\path\to\file.bin" /
+dotnet run --project src/SingFat.Cli -- -v copy E: "C:\path\to\*.txt" /docs --overwrite
+dotnet run --project src/SingFat.Cli -- -v copy E: "C:\path\to\myfolder" / -r
 dotnet run --project src/SingFat.Cli -- info E:
-dotnet run --project src/SingFat.Cli -- ls E: /singularity
+dotnet run --project src/SingFat.Cli -- ls E: /
 ```
 
 ## Porting Notes
