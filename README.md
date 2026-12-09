@@ -10,7 +10,7 @@ It began as a minimal, structure-preserving port: every `.sg` class still has a 
 
 - `src/SingFat`: Core FAT12/FAT16/FAT32 engine, formatter, LRU set-associative block cache, async/sync block writer, bitmap allocator, multi-level `BlockIndex`, open-addressing directory hash table, VFAT long-filename support, and pluggable `IBlockDevice` (`MemoryBlockDevice`, `FileBlockDevice`, and `WindowsVolumeBlockDevice` for raw USB/removable volumes).
 - `src/SingFat.Cli`: Command-line utility for creating, formatting, inspecting, and manipulating FAT12/16/32 `.img` disk images.
-- `src/SingFat.WinFsp`: Windows user-mode filesystem host (powered by [WinFsp](https://winfsp.dev/)) that mounts any `SingFat` `.img` or removable USB drive as a live Windows drive letter (`S:\`) for File Explorer, PowerShell, `mpv`, and any other Windows app.
+- `src/SingFat.WinFsp`: Windows user-mode filesystem host (powered by [WinFsp](https://github.com/winfsp/winfsp)) that mounts any `SingFat` `.img` or removable USB drive as a live Windows drive letter (`S:\`) for File Explorer, PowerShell, `mpv`, and any other Windows app.
 - `tests/SingFat.Tests`: xUnit test suite porting Singularity's [`Bitmap.sg`](https://github.com/TeddyAlbina/Singularity-RDK/blob/master/base/Services/Fat/Fs/Bitmap.sg), [`BlockIndex.sg`](https://github.com/TeddyAlbina/Singularity-RDK/blob/master/base/Services/Fat/Fs/BlockIndex.sg), [`PathUtils.sg`](https://github.com/TeddyAlbina/Singularity-RDK/blob/master/base/Services/Fat/Fs/PathUtils.sg), and [`ComponentTest.sg`](https://github.com/TeddyAlbina/Singularity-RDK/blob/master/base/Services/Fat/Fs/ComponentTest.sg) scenarios alongside FAT12/FAT16/FAT32 persistence and I/O recovery tests.
 - `tools/SingFat.MethodTracer`: Build-time `Mono.Cecil` IL weaver wired into `SingFat.csproj` (`AfterTargets="CoreCompile"`) to emit zero-clutter `FatMethodTrace` entry hooks with no runtime dependency on `Mono.Cecil`.
 
@@ -64,7 +64,7 @@ dotnet run --project src/SingFat.Cli -- ls E: /
 
 ### Mounting as a Live Windows Drive Letter (`S:\`) via WinFsp
 
-With [WinFsp](https://winfsp.dev/) installed (`winget install --id WinFsp.WinFsp --exact --override "ADDLOCAL=ALL /qb"`), you can mount any `.img` file or raw USB stick as a live Windows drive letter backed 100% by `SingFat` in user mode:
+With [WinFsp](https://github.com/winfsp/winfsp) installed (`winget install --id WinFsp.WinFsp --exact --override "ADDLOCAL=ALL /qb"`), you can mount any `.img` file or raw USB stick as a live Windows drive letter backed 100% by `SingFat` in user mode:
 
 ```powershell
 # Mount a raw USB drive (or demo.img) read-only as S: (press Ctrl+C to unmount)
