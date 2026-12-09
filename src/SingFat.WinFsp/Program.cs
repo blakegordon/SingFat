@@ -81,15 +81,9 @@ internal static class Program
                 Console.Error.WriteLine($"[{level.ToString().ToUpperInvariant()}] {message}");
         }
 
-        if (traceMethods)
-        {
-            FatMethodTrace.Sink = static (typeName, methodName) =>
-                Console.Error.WriteLine($"{typeName}.{methodName}");
-        }
-
         try
         {
-            return MountAndServe(targetPath, mountPoint, readOnly, cacheMb, writeQueue, winfspDebug);
+            return MountAndServe(targetPath, mountPoint, readOnly, cacheMb, writeQueue, traceMethods, winfspDebug);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
@@ -110,6 +104,7 @@ internal static class Program
         bool readOnly,
         int cacheMb,
         int writeQueue,
+        bool traceMethods,
         bool winfspDebug)
     {
         using IBlockDevice device = WindowsVolumeBlockDevice.TryNormalizeDriveVolumePath(targetPath, out _, out _, out _)
@@ -126,6 +121,12 @@ internal static class Program
         {
             Console.Error.WriteLine($"SingFat mount failed: {mountError}");
             return 1;
+        }
+
+        if (traceMethods)
+        {
+            FatMethodTrace.Sink = static (typeName, methodName) =>
+                Console.Error.WriteLine($"{typeName}.{methodName}");
         }
 
         try
@@ -202,7 +203,7 @@ internal static class Program
         Console.WriteLine($"  --write-queue <N>   Async write-behind queue depth (default: {FatMountSettings.DefaultWriteQueueSize})");
         Console.WriteLine("  -v, --verbose       Trace SingFat mount/unmount & cache/I/O stats to stderr");
         Console.WriteLine("  -vv, --debug        Trace SingFat per-sector/FAT details to stderr");
-        Console.WriteLine("  -m, --trace-methods Print ClassName.MethodName on every SingFat method entry");
+        Console.WriteLine("  -m, --trace-methods Print ClassName.MethodName on every SingFat method entry (after mount)");
         Console.WriteLine("  --winfsp-debug      Enable WinFsp native IRP debug log to stderr");
     }
 }
