@@ -165,7 +165,9 @@ public static class FatVolume
         theBlockWriter = new BlockWriter(disk, (uint)writeQueueSize, !IsReadOnly);
 
         uint clampedCacheMb = (uint)Math.Min(cacheMb, FatMountSettings.MaxCacheMegabytes);
-        uint sectorCacheKb = clampedCacheMb * 1024 / 16;
+        uint totalCacheKb = clampedCacheMb * 1024;
+        ulong nonClusterKb64 = ((summary.FirstClusterSector * summary.BytesPerSector) + 1023UL) / 1024UL;
+        uint sectorCacheKb = Math.Max(1u, (uint)Math.Min(totalCacheKb / 16, nonClusterKb64));
 
         NonClusterCache = new BlockCache(
             "Sector",
@@ -178,7 +180,7 @@ public static class FatVolume
             disk,
             theBlockWriter);
 
-        uint clusterCacheKb = (clampedCacheMb * 1024) - sectorCacheKb;
+        uint clusterCacheKb = totalCacheKb - sectorCacheKb;
         uint clusterZeroOffset = 2 * summary.SectorsPerCluster;
 
         ClusterCache = new BlockCache(

@@ -199,8 +199,8 @@ internal static class Program
         Console.WriteLine("Options:");
         Console.WriteLine("  --ro, --read-only   Mount read-only (default; safe alongside mounted USB drives)");
         Console.WriteLine("  --rw, --read-write  Mount read-write (locks & dismounts raw USB target while mounted)");
-        Console.WriteLine($"  --cache-mb <MB>     Block cache size in MiB (default: {FatMountSettings.DefaultCacheMegabytes})");
-        Console.WriteLine($"  --write-queue <N>   Async write-behind queue depth (default: {FatMountSettings.DefaultWriteQueueSize})");
+        Console.WriteLine($"  --cache-mb <MB>     Block cache size in MiB (default: {FatMountSettings.DefaultCacheMegabytes}, max: {FatMountSettings.MaxCacheMegabytes})");
+        Console.WriteLine($"  --write-queue <N>   Async write-behind queue depth (default: {FatMountSettings.DefaultWriteQueueSize}, max: {FatMountSettings.MaxWriteQueueSize})");
         Console.WriteLine("  -v, --verbose       Trace SingFat mount/unmount & cache/I/O stats to stderr");
         Console.WriteLine("  -vv, --debug        Trace SingFat per-sector/FAT details to stderr");
         Console.WriteLine("  -m, --trace-methods Print ClassName.MethodName on every SingFat method entry (after mount)");

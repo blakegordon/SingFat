@@ -226,6 +226,46 @@ public sealed class CoalescingAndPreallocateTests : IDisposable
         FatVolume.Unmount();
     }
 
+    [Fact]
+    public void CacheDefaultsAreAtLeast128MbAndRedirectUnusedSectorBudgetToClusters()
+    {
+        Assert.True(FatMountSettings.DefaultCacheMegabytes >= 128);
+        Assert.True(FatMountSettings.DefaultWriteQueueSize >= 4096);
+
+        // A 40 MiB FAT32 volume has < 1 MiB of non-cluster sectors (BPB + FAT1 + FAT2);
+        // requesting 32 MiB cache should give the unused portion of the 1/16th sector share to ClusterCache.
+        using var device = new MemoryBlockDevice(81920, "cache-split.img");
+        Assert.Equal(
+            FatContractErrorCode.NoError,
+            FatFormatter.Format(device, "CSPLIT", new FatFormatSettings(FatFormatType.Fat32, 81920)));
+
+        List<string> infoLogs = [];
+        FatTrace.MinimumLevel = FatTraceLevel.Info;
+        FatTrace.Sink = (_, msg) => infoLogs.Add(msg);
+        try
+        {
+            Assert.Equal(
+                FatContractErrorCode.NoError,
+                FatVolume.Mount(device, new FatMountSettings(CacheMegabytes: 32)));
+            FatVolume.Unmount();
+        }
+        finally
+        {
+            FatTrace.Sink = null;
+        }
+
+        string clusterLog = Assert.Single(infoLogs, static l => l.Contains("BlockCache (Cluster):", StringComparison.Ordinal));
+        const string marker = "suggested = ";
+        int start = clusterLog.IndexOf(marker, StringComparison.Ordinal) + marker.Length;
+        int end = clusterLog.IndexOf(" K", start, StringComparison.Ordinal);
+        int suggestedClusterKb = int.Parse(clusterLog[start..end], System.Globalization.CultureInfo.InvariantCulture);
+
+        // Old 15/16 split gave 30720 K; redirecting unused sector budget gives > 31500 K.
+        Assert.True(
+            suggestedClusterKb > 31500,
+            $"Expected ClusterCache suggested budget > 31500 K when non-cluster region is small, got {suggestedClusterKb} K ({clusterLog}).");
+    }
+
     private static long MeasureWriteOps(byte[] payload, int writeQueueSize)
     {
         using var device = new MemoryBlockDevice(70000, $"bench-q{writeQueueSize}");
