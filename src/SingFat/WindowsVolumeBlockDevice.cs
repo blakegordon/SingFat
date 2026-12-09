@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
@@ -35,14 +36,30 @@ public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
     private const uint FsctlUnlockVolume = 0x0009001C;
     private const uint FsctlDismountVolume = 0x00090020;
 
+    private const int ErrorInvalidFunction = 1;
     private const int ErrorAccessDenied = 5;
+    private const int ErrorInvalidHandle = 6;
+    private const int ErrorNotReady = 21;
+    private const int ErrorGenFailure = 31;
+    private const int ErrorOperationAborted = 995;
+    private const int ErrorUnrecognizedVolume = 1005;
+    private const int ErrorMediaChanged = 1110;
+    private const int ErrorNoMediaInDrive = 1112;
+    private const int ErrorIoDevice = 1117;
+    private const int ErrorDeviceNotConnected = 1167;
+
     private const int BusTypeUsb = 7;
     private const int BusTypeSd = 12;
     private const int BusTypeMmc = 13;
 
+    private static readonly int[] ReopenRetryDelaysMs = [0, 200, 500];
+    private static readonly TimeSpan ReopenFailureCooldown = TimeSpan.FromSeconds(2);
+
     private readonly Lock ioLock = new();
-    private readonly SafeFileHandle handle;
-    private readonly bool lockedVolume;
+    private SafeFileHandle handle;
+    private bool lockedVolume;
+    private byte[]? expectedBootSector;
+    private long lastReopenFailureTimestamp;
     private void* alignedBuffer;
     private int alignedBufferCapacity;
     private bool disposed;
@@ -61,7 +78,11 @@ public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
         int initialCapacity = Math.Max(details.BytesPerSector * 64, 4096);
         alignedBuffer = NativeMemory.AlignedAlloc((nuint)initialCapacity, (nuint)Math.Max(details.BytesPerSector, 4096));
         alignedBufferCapacity = initialCapacity;
+
+        CaptureBootSectorSnapshot();
     }
+
+    private bool IsReadOnly => (Attributes & DiskAttributes.ReadOnly) != 0;
 
     public WindowsVolumeDetails VolumeDetails { get; }
 
@@ -234,6 +255,11 @@ public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
 
         lock (ioLock)
         {
+            if (handle.IsInvalid || handle.IsClosed)
+            {
+                return false;
+            }
+
             fixed (byte* reqPtr = request)
             {
                 bool ok = NativeMethods.DeviceIoControl(
@@ -280,23 +306,20 @@ public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
         lock (ioLock)
         {
             EnsureAlignedBuffer(destination.Length);
-            long byteOffset = checked(sectorId * BytesPerSector);
-            if (!NativeMethods.SetFilePointerEx(handle, byteOffset, out _, FileBegin))
+            if (!TryReadRawSectors(handle, sectorId, destination.Length, out int win32Error, out string failedApi))
             {
-                return false;
-            }
-
-            int totalRead = 0;
-            while (totalRead < destination.Length)
-            {
-                uint remaining = (uint)(destination.Length - totalRead);
-                if (!NativeMethods.ReadFile(handle, (byte*)alignedBuffer + totalRead, remaining, out uint readNow, null) ||
-                    readNow == 0)
+                LogIoFailure("ReadSectors", failedApi, sectorId, destination.Length, win32Error);
+                if (!IsRecoverableHandleError(win32Error) || !TryReopenAfterReset("ReadSectors", win32Error))
                 {
                     return false;
                 }
 
-                totalRead += (int)readNow;
+                EnsureAlignedBuffer(destination.Length);
+                if (!TryReadRawSectors(handle, sectorId, destination.Length, out win32Error, out failedApi))
+                {
+                    LogIoFailure("ReadSectors (retry)", failedApi, sectorId, destination.Length, win32Error);
+                    return false;
+                }
             }
 
             new ReadOnlySpan<byte>(alignedBuffer, destination.Length).CopyTo(destination);
@@ -307,7 +330,7 @@ public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
     public bool WriteSectors(long sectorId, ReadOnlySpan<byte> source)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        if ((Attributes & DiskAttributes.ReadOnly) != 0)
+        if (IsReadOnly)
         {
             return false;
         }
@@ -328,23 +351,27 @@ public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
             EnsureAlignedBuffer(source.Length);
             source.CopyTo(new Span<byte>(alignedBuffer, source.Length));
 
-            long byteOffset = checked(sectorId * BytesPerSector);
-            if (!NativeMethods.SetFilePointerEx(handle, byteOffset, out _, FileBegin))
+            if (!TryWriteRawSectors(handle, sectorId, source.Length, out int win32Error, out string failedApi))
             {
-                return false;
-            }
-
-            int totalWritten = 0;
-            while (totalWritten < source.Length)
-            {
-                uint remaining = (uint)(source.Length - totalWritten);
-                if (!NativeMethods.WriteFile(handle, (byte*)alignedBuffer + totalWritten, remaining, out uint writtenNow, null) ||
-                    writtenNow == 0)
+                LogIoFailure("WriteSectors", failedApi, sectorId, source.Length, win32Error);
+                if (!IsRecoverableHandleError(win32Error) || !TryReopenAfterReset("WriteSectors", win32Error))
                 {
                     return false;
                 }
 
-                totalWritten += (int)writtenNow;
+                EnsureAlignedBuffer(source.Length);
+                source.CopyTo(new Span<byte>(alignedBuffer, source.Length));
+                if (!TryWriteRawSectors(handle, sectorId, source.Length, out win32Error, out failedApi))
+                {
+                    LogIoFailure("WriteSectors (retry)", failedApi, sectorId, source.Length, win32Error);
+                    return false;
+                }
+            }
+
+            if (sectorId == 0 && source.Length >= BytesPerSector)
+            {
+                expectedBootSector ??= new byte[BytesPerSector];
+                source[..BytesPerSector].CopyTo(expectedBootSector);
             }
 
             return true;
@@ -354,9 +381,24 @@ public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
     public void Flush()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        if (IsReadOnly)
+        {
+            return;
+        }
+
         lock (ioLock)
         {
-            _ = NativeMethods.FlushFileBuffers(handle);
+            if (!TryFlushRaw(handle, out int win32Error))
+            {
+                LogFlushFailure("Flush", win32Error);
+                if (IsRecoverableHandleError(win32Error) && TryReopenAfterReset("Flush", win32Error))
+                {
+                    if (!TryFlushRaw(handle, out win32Error))
+                    {
+                        LogFlushFailure("Flush (retry)", win32Error);
+                    }
+                }
+            }
         }
     }
 
@@ -376,7 +418,7 @@ public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
 
             disposed = true;
 
-            if ((Attributes & DiskAttributes.ReadOnly) == 0 && !handle.IsInvalid && !handle.IsClosed)
+            if (!IsReadOnly && !handle.IsInvalid && !handle.IsClosed)
             {
                 _ = NativeMethods.FlushFileBuffers(handle);
             }
@@ -386,6 +428,7 @@ public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
                 _ = TryUnlockVolume(handle);
             }
 
+            lockedVolume = false;
             handle.Dispose();
 
             if (alignedBuffer is not null)
@@ -395,6 +438,305 @@ public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
                 alignedBufferCapacity = 0;
             }
         }
+    }
+
+    internal static bool IsRecoverableHandleError(int win32Error) =>
+        win32Error is
+            ErrorInvalidFunction or
+            ErrorAccessDenied or
+            ErrorInvalidHandle or
+            ErrorNotReady or
+            ErrorGenFailure or
+            ErrorOperationAborted or
+            ErrorUnrecognizedVolume or
+            ErrorMediaChanged or
+            ErrorNoMediaInDrive or
+            ErrorIoDevice or
+            ErrorDeviceNotConnected;
+
+    private void CaptureBootSectorSnapshot()
+    {
+        EnsureAlignedBuffer(BytesPerSector);
+        if (TryReadRawSectors(handle, 0, BytesPerSector, out _, out _))
+        {
+            expectedBootSector = new byte[BytesPerSector];
+            new ReadOnlySpan<byte>(alignedBuffer, BytesPerSector).CopyTo(expectedBootSector);
+        }
+    }
+
+    private bool TryReadRawSectors(
+        SafeFileHandle targetHandle,
+        long sectorId,
+        int byteCount,
+        out int win32Error,
+        out string failedApi)
+    {
+        if (targetHandle.IsInvalid || targetHandle.IsClosed)
+        {
+            win32Error = ErrorInvalidHandle;
+            failedApi = "HandleCheck";
+            return false;
+        }
+
+        long byteOffset = checked(sectorId * BytesPerSector);
+        if (!NativeMethods.SetFilePointerEx(targetHandle, byteOffset, out _, FileBegin))
+        {
+            win32Error = Marshal.GetLastPInvokeError();
+            failedApi = "SetFilePointerEx";
+            return false;
+        }
+
+        int totalRead = 0;
+        while (totalRead < byteCount)
+        {
+            uint remaining = (uint)(byteCount - totalRead);
+            if (!NativeMethods.ReadFile(targetHandle, (byte*)alignedBuffer + totalRead, remaining, out uint readNow, null))
+            {
+                win32Error = Marshal.GetLastPInvokeError();
+                failedApi = "ReadFile";
+                return false;
+            }
+
+            if (readNow == 0)
+            {
+                win32Error = 0;
+                failedApi = "ReadFile(EOF)";
+                return false;
+            }
+
+            totalRead += (int)readNow;
+        }
+
+        win32Error = 0;
+        failedApi = string.Empty;
+        return true;
+    }
+
+    private bool TryWriteRawSectors(
+        SafeFileHandle targetHandle,
+        long sectorId,
+        int byteCount,
+        out int win32Error,
+        out string failedApi)
+    {
+        if (targetHandle.IsInvalid || targetHandle.IsClosed)
+        {
+            win32Error = ErrorInvalidHandle;
+            failedApi = "HandleCheck";
+            return false;
+        }
+
+        long byteOffset = checked(sectorId * BytesPerSector);
+        if (!NativeMethods.SetFilePointerEx(targetHandle, byteOffset, out _, FileBegin))
+        {
+            win32Error = Marshal.GetLastPInvokeError();
+            failedApi = "SetFilePointerEx";
+            return false;
+        }
+
+        int totalWritten = 0;
+        while (totalWritten < byteCount)
+        {
+            uint remaining = (uint)(byteCount - totalWritten);
+            if (!NativeMethods.WriteFile(targetHandle, (byte*)alignedBuffer + totalWritten, remaining, out uint writtenNow, null))
+            {
+                win32Error = Marshal.GetLastPInvokeError();
+                failedApi = "WriteFile";
+                return false;
+            }
+
+            if (writtenNow == 0)
+            {
+                win32Error = 0;
+                failedApi = "WriteFile(0 bytes)";
+                return false;
+            }
+
+            totalWritten += (int)writtenNow;
+        }
+
+        win32Error = 0;
+        failedApi = string.Empty;
+        return true;
+    }
+
+    private static bool TryFlushRaw(SafeFileHandle targetHandle, out int win32Error)
+    {
+        if (targetHandle.IsInvalid || targetHandle.IsClosed)
+        {
+            win32Error = ErrorInvalidHandle;
+            return false;
+        }
+
+        if (!NativeMethods.FlushFileBuffers(targetHandle))
+        {
+            win32Error = Marshal.GetLastPInvokeError();
+            return false;
+        }
+
+        win32Error = 0;
+        return true;
+    }
+
+    private void LogIoFailure(string operation, string failedApi, long sectorId, int byteCount, int win32Error)
+    {
+        string details = win32Error != 0
+            ? $"Win32 error {win32Error} ({new Win32Exception(win32Error).Message})"
+            : "unexpected EOF / zero-byte transfer";
+        FatTrace.Log(
+            FatTraceLevel.Warning,
+            $"WindowsVolumeBlockDevice: {operation} failed in {failedApi} on '{Name}' (sector {sectorId}, {byteCount} B): {details}.");
+    }
+
+    private void LogFlushFailure(string operation, int win32Error) =>
+        FatTrace.Log(
+            FatTraceLevel.Warning,
+            $"WindowsVolumeBlockDevice: {operation} failed in FlushFileBuffers on '{Name}': Win32 error {win32Error} ({new Win32Exception(win32Error).Message}).");
+
+    private bool TryReopenAfterReset(string operation, int win32Error)
+    {
+        bool wasHandleOpen = !handle.IsInvalid && !handle.IsClosed;
+        if (!wasHandleOpen &&
+            lastReopenFailureTimestamp != 0 &&
+            Stopwatch.GetElapsedTime(lastReopenFailureTimestamp) < ReopenFailureCooldown)
+        {
+            return false;
+        }
+
+        if (wasHandleOpen)
+        {
+            if (lockedVolume)
+            {
+                _ = TryUnlockVolume(handle);
+            }
+
+            handle.Dispose();
+        }
+
+        lockedVolume = false;
+
+        bool enforceSafety = !IsReadOnly;
+        for (int attempt = 0; attempt < ReopenRetryDelaysMs.Length; attempt++)
+        {
+            int delayMs = ReopenRetryDelaysMs[attempt];
+            if (delayMs > 0)
+            {
+                Thread.Sleep(delayMs);
+            }
+
+            SafeFileHandle? newHandle = null;
+            bool newLocked = false;
+            try
+            {
+                uint driveTypeCode = NativeMethods.GetDriveTypeW(VolumeDetails.RootPath);
+                ValidateDriveTypePreOpen(driveTypeCode, VolumeDetails.RootPath, enforceSafety);
+
+                newHandle = OpenHandle(VolumeDetails.DevicePath, IsReadOnly);
+                WindowsVolumeDetails newDetails = QueryVolumeDetails(
+                    newHandle,
+                    VolumeDetails.DriveLetter,
+                    VolumeDetails.DevicePath,
+                    VolumeDetails.RootPath,
+                    driveTypeCode);
+
+                if (enforceSafety && !newDetails.IsRemovableMedia && !newDetails.IsUsbOrCardBus)
+                {
+                    FatTrace.Log(
+                        FatTraceLevel.Error,
+                        $"WindowsVolumeBlockDevice: refusing to reopen '{Name}' ({newDetails.DeviceModel}): drive is no longer removable/USB.");
+                    newHandle.Dispose();
+                    lastReopenFailureTimestamp = Stopwatch.GetTimestamp();
+                    return false;
+                }
+
+                if (newDetails.BytesPerSector != VolumeDetails.BytesPerSector ||
+                    newDetails.TotalSectors != VolumeDetails.TotalSectors)
+                {
+                    FatTrace.Log(
+                        FatTraceLevel.Error,
+                        $"WindowsVolumeBlockDevice: refusing to reopen '{Name}': geometry changed (was {VolumeDetails.TotalSectors}x{VolumeDetails.BytesPerSector}B, now {newDetails.TotalSectors}x{newDetails.BytesPerSector}B).");
+                    newHandle.Dispose();
+                    lastReopenFailureTimestamp = Stopwatch.GetTimestamp();
+                    return false;
+                }
+
+                if (!IsReadOnly)
+                {
+                    LockAndDismountVolume(newHandle, VolumeDetails.DevicePath, VolumeDetails.RootPath);
+                    newLocked = true;
+                }
+
+                if (expectedBootSector is not null)
+                {
+                    EnsureAlignedBuffer(BytesPerSector);
+                    if (!TryReadRawSectors(newHandle, 0, BytesPerSector, out int verifyErr, out string verifyApi))
+                    {
+                        throw new IOException(
+                            $"Failed to verify boot sector on '{Name}' in {verifyApi} (Win32 error {verifyErr}).");
+                    }
+
+                    if (!new ReadOnlySpan<byte>(alignedBuffer, BytesPerSector).SequenceEqual(expectedBootSector))
+                    {
+                        FatTrace.Log(
+                            FatTraceLevel.Error,
+                            $"WindowsVolumeBlockDevice: refusing to reopen '{Name}': sector 0 does not match the previously mounted volume (different media or modified externally).");
+                        if (newLocked)
+                        {
+                            _ = TryUnlockVolume(newHandle);
+                        }
+
+                        newHandle.Dispose();
+                        lastReopenFailureTimestamp = Stopwatch.GetTimestamp();
+                        return false;
+                    }
+                }
+
+                handle = newHandle;
+                lockedVolume = newLocked;
+                lastReopenFailureTimestamp = 0;
+                FatTrace.Log(
+                    FatTraceLevel.Info,
+                    $"WindowsVolumeBlockDevice: reopened '{Name}' on attempt {attempt + 1} after {operation} failure (Win32 error {win32Error}) and verified volume identity.");
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (newHandle is not null)
+                {
+                    if (newLocked)
+                    {
+                        _ = TryUnlockVolume(newHandle);
+                    }
+
+                    newHandle.Dispose();
+                }
+
+                FatTrace.Log(
+                    FatTraceLevel.Warning,
+                    $"WindowsVolumeBlockDevice: reopen attempt {attempt + 1}/{ReopenRetryDelaysMs.Length} for '{Name}' failed: {ex.Message}");
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException)
+            {
+                if (newHandle is not null)
+                {
+                    if (newLocked)
+                    {
+                        _ = TryUnlockVolume(newHandle);
+                    }
+
+                    newHandle.Dispose();
+                }
+
+                FatTrace.Log(
+                    FatTraceLevel.Error,
+                    $"WindowsVolumeBlockDevice: refusing to reopen '{Name}': {ex.Message}");
+                lastReopenFailureTimestamp = Stopwatch.GetTimestamp();
+                return false;
+            }
+        }
+
+        lastReopenFailureTimestamp = Stopwatch.GetTimestamp();
+        return false;
     }
 
     private void EnsureAlignedBuffer(int requiredBytes)

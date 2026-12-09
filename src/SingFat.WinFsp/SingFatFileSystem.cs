@@ -70,6 +70,17 @@ internal sealed class SingFatFileSystem : FileSystemBase
         }
     }
 
+    public override int ExceptionHandler(Exception ex)
+    {
+        if (ex is IOException)
+        {
+            Console.Error.WriteLine($"[ERROR] SingFat.WinFsp I/O error: {ex.Message}");
+            return STATUS_UNEXPECTED_IO_ERROR;
+        }
+
+        return base.ExceptionHandler(ex);
+    }
+
     public override int Init(object Host0)
     {
         var host = (FileSystemHost)Host0;

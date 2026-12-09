@@ -278,7 +278,16 @@ internal static class Program
         }
 
         var sw = Stopwatch.StartNew();
-        FatVolume.Flush();
+        try
+        {
+            FatVolume.Flush();
+        }
+        catch (IOException ex)
+        {
+            Console.Error.WriteLine($"[Interactive] Flush failed: {ex.Message}");
+            return;
+        }
+
         sw.Stop();
 
         FatCacheSummary after = FatVolume.GetCacheSummary(includeDetails: false);
@@ -289,17 +298,11 @@ internal static class Program
 
     private static void ApplyTraceLevel(FatTraceLevel traceLevel)
     {
-        if (traceLevel == FatTraceLevel.None)
-        {
-            FatTrace.Sink = null;
-            FatTrace.MinimumLevel = FatTraceLevel.Debug;
-        }
-        else
-        {
-            FatTrace.MinimumLevel = traceLevel;
-            FatTrace.Sink = static (level, message) =>
-                Console.Error.WriteLine($"[{level.ToString().ToUpperInvariant()}] {message}");
-        }
+        // Always surface Warning/Error diagnostics (such as Win32 I/O failures and USB resume reopens)
+        // even when -v / -vv informational tracing is off.
+        FatTrace.MinimumLevel = traceLevel == FatTraceLevel.None ? FatTraceLevel.Warning : traceLevel;
+        FatTrace.Sink = static (level, message) =>
+            Console.Error.WriteLine($"[{level.ToString().ToUpperInvariant()}] {message}");
     }
 
     private static void ApplyMethodTracing(bool enabled) =>

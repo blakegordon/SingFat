@@ -91,6 +91,8 @@ public static class FatVolume
         EnsureMounted();
         if (!IsReadOnly)
         {
+            NonClusterCache.RequeueUnqueuedDirtyBlocks();
+            ClusterCache.RequeueUnqueuedDirtyBlocks();
             _ = theBlockWriter!.FlushQueue();
             theDisk!.Flush();
         }
@@ -521,6 +523,12 @@ public static class FatVolume
         BlockWriter writer = theBlockWriter!;
         try
         {
+            if (!IsReadOnly)
+            {
+                NonClusterCache.RequeueUnqueuedDirtyBlocks();
+                ClusterCache.RequeueUnqueuedDirtyBlocks();
+            }
+
             writer.Shutdown();
             NonClusterCache.ValidateAllClean();
             ClusterCache.ValidateAllClean();

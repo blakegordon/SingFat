@@ -96,4 +96,28 @@ public sealed class WindowsVolumeTests
         Assert.Throws<ArgumentException>(() => WindowsVolumeBlockDevice.Inspect("demo.img"));
         Assert.Throws<ArgumentException>(() => WindowsVolumeBlockDevice.Open(@"\\.\PhysicalDrive0", readOnly: true));
     }
+
+    [Theory]
+    [InlineData(5, true)]    // ERROR_ACCESS_DENIED
+    [InlineData(6, true)]    // ERROR_INVALID_HANDLE
+    [InlineData(21, true)]   // ERROR_NOT_READY
+    [InlineData(31, true)]   // ERROR_GEN_FAILURE
+    [InlineData(995, true)]  // ERROR_OPERATION_ABORTED
+    [InlineData(1005, true)] // ERROR_UNRECOGNIZED_VOLUME
+    [InlineData(1110, true)] // ERROR_MEDIA_CHANGED
+    [InlineData(1112, true)] // ERROR_NO_MEDIA_IN_DRIVE
+    [InlineData(1117, true)] // ERROR_IO_DEVICE
+    [InlineData(1167, true)] // ERROR_DEVICE_NOT_CONNECTED
+    [InlineData(0, false)]   // ERROR_SUCCESS / EOF
+    [InlineData(34, false)]  // ERROR_WRONG_DISK
+    [InlineData(87, false)]  // ERROR_INVALID_PARAMETER
+    public void IsRecoverableHandleErrorClassifiesWin32Errors(int win32Error, bool expectedRecoverable)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        Assert.Equal(expectedRecoverable, WindowsVolumeBlockDevice.IsRecoverableHandleError(win32Error));
+    }
 }

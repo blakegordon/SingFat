@@ -32,6 +32,7 @@ internal struct BlockCacheNode(NodeState ns, ulong sectorId, byte[] blockData, i
         {
             (NodeState.Unused, NodeState.ReadPending) => true,
             (NodeState.Unused, NodeState.Dirty) => true,
+            (NodeState.ReadPending, NodeState.Unused) => true,
             (NodeState.ReadPending, NodeState.Clean) => true,
             (NodeState.ReadPending, NodeState.CleanBorrowed) => true,
             (NodeState.Clean, NodeState.CleanBorrowed) => true,
@@ -44,6 +45,7 @@ internal struct BlockCacheNode(NodeState ns, ulong sectorId, byte[] blockData, i
             (NodeState.Dirty, NodeState.WritePending) => true,
             (NodeState.DirtyBorrowed, NodeState.Dirty) => true,
             (NodeState.WritePending, NodeState.Clean) => true,
+            (NodeState.WritePending, NodeState.Dirty) => true,
             _ => false,
         };
 
@@ -515,14 +517,44 @@ internal sealed class BlockCache : IBlockWriterUser
         cacheLine[nodeIndex].AcquiredTransition(NodeState.ReadPending, cacheTicks[line]++);
         Monitor.Exit(cacheLine);
 
-        byte[]? inData = disk.Read(sectorId, bytes)
-            ?? throw new IOException($"Failed to read sector {sectorId}.");
+        byte[]? inData;
+        try
+        {
+            inData = disk.Read(sectorId, bytes);
+        }
+        catch
+        {
+            RollbackFailedRead(cacheLine, line, nodeIndex, bytes);
+            throw;
+        }
+
+        if (inData is null)
+        {
+            RollbackFailedRead(cacheLine, line, nodeIndex, bytes);
+            throw new IOException($"Failed to read sector {sectorId}.");
+        }
 
         Monitor.Enter(cacheLine);
         cacheLine[nodeIndex].AcquiredTransition(NodeState.CleanBorrowed, cacheTicks[line]++);
         Monitor.Exit(cacheLine);
 
         return inData;
+    }
+
+    private void RollbackFailedRead(BlockCacheNode[] cacheLine, uint line, int nodeIndex, byte[] bytes)
+    {
+        Monitor.Enter(cacheLine);
+        try
+        {
+            Debug.Assert(cacheLine[nodeIndex].State == NodeState.ReadPending);
+            cacheLine[nodeIndex].AcquiredSetSectorId(0);
+            cacheLine[nodeIndex].Release(bytes, NodeState.Unused, cacheTicks[line]++);
+            Monitor.PulseAll(cacheLine);
+        }
+        finally
+        {
+            Monitor.Exit(cacheLine);
+        }
     }
 
     internal void EndQuickBlockOperation(uint blockId, byte[] blockData, bool dirtiedBuffer)
@@ -769,6 +801,83 @@ internal sealed class BlockCache : IBlockWriterUser
         finally
         {
             Monitor.Exit(cacheLine);
+        }
+    }
+
+    void IBlockWriterUser.WriteFailed(ulong sectorId, byte[] blockData, int cookie, bool keepEnqueued)
+    {
+        uint line = GetCacheLine(SectorToBlockId(sectorId));
+        BlockCacheNode[] cacheLine = cache[line];
+
+        Monitor.Enter(cacheLine);
+        try
+        {
+            int nodeIndex = cookie;
+            Debug.Assert(nodeIndex >= 0 && nodeIndex < cacheLine.Length);
+            Debug.Assert(cacheLine[nodeIndex].SectorId == sectorId);
+            Debug.Assert(cacheLine[nodeIndex].State == NodeState.WritePending);
+
+            cacheLine[nodeIndex].MarkEnqueuedForWrite(keepEnqueued);
+            cacheLine[nodeIndex].Release(blockData, NodeState.Dirty, cacheTicks[line]++);
+            Monitor.PulseAll(cacheLine);
+        }
+        finally
+        {
+            Monitor.Exit(cacheLine);
+        }
+    }
+
+    void IBlockWriterUser.ClearEnqueuedForWrite(ulong sectorId, int cookie)
+    {
+        uint line = GetCacheLine(SectorToBlockId(sectorId));
+        BlockCacheNode[] cacheLine = cache[line];
+
+        Monitor.Enter(cacheLine);
+        try
+        {
+            int nodeIndex = cookie;
+            if (nodeIndex >= 0 && nodeIndex < cacheLine.Length && cacheLine[nodeIndex].SectorId == sectorId)
+            {
+                cacheLine[nodeIndex].MarkEnqueuedForWrite(false);
+            }
+        }
+        finally
+        {
+            Monitor.Exit(cacheLine);
+        }
+    }
+
+    internal void RequeueUnqueuedDirtyBlocks()
+    {
+        List<(ulong SectorId, int NodeIndex)>? toEnqueue = null;
+        for (int line = 0; line < cache.Length; line++)
+        {
+            BlockCacheNode[] cacheLine = cache[line];
+            Monitor.Enter(cacheLine);
+            try
+            {
+                for (int i = 0; i < cacheLine.Length; i++)
+                {
+                    if (cacheLine[i].State == NodeState.Dirty && !cacheLine[i].EnqueuedForWrite)
+                    {
+                        cacheLine[i].MarkEnqueuedForWrite(true);
+                        toEnqueue ??= [];
+                        toEnqueue.Add((cacheLine[i].SectorId, i));
+                    }
+                }
+            }
+            finally
+            {
+                Monitor.Exit(cacheLine);
+            }
+        }
+
+        if (toEnqueue is not null)
+        {
+            foreach ((ulong sectorId, int nodeIndex) in toEnqueue)
+            {
+                _ = blockWriter.Enqueue(this, sectorId, nodeIndex);
+            }
         }
     }
 

@@ -11,6 +11,10 @@ internal interface IBlockWriterUser
     bool TryGetDataForWrite(ulong sectorId, int cookie, out byte[]? buffer);
 
     void WriteComplete(ulong sectorId, byte[] buffer, int cookie);
+
+    void WriteFailed(ulong sectorId, byte[] buffer, int cookie, bool keepEnqueued);
+
+    void ClearEnqueuedForWrite(ulong sectorId, int cookie);
 }
 
 internal readonly record struct BlockWriteRequest(IBlockWriterUser User, ulong SectorId, int UserCookie);
@@ -128,13 +132,20 @@ internal sealed class BlockWriter : IDisposable
             _ = wakeEvent.WaitOne(TimeSpan.FromSeconds(secs));
             FatTrace.Log(FatTraceLevel.Debug, "BlockWriter worker flushing.");
 
-            if (diskDirtied && FatVolume.FatVersion == FatVersion.Fat32)
+            try
             {
-                var fat32 = (Fat32)FatVolume.Fat;
-                fat32.UpdateFsInfo32();
-            }
+                if (diskDirtied && FatVolume.FatVersion == FatVersion.Fat32)
+                {
+                    var fat32 = (Fat32)FatVolume.Fat;
+                    fat32.UpdateFsInfo32();
+                }
 
-            _ = FlushQueue();
+                _ = FlushQueue();
+            }
+            catch (IOException ex)
+            {
+                FatTrace.Log(FatTraceLevel.Error, $"BlockWriter worker flush failed (will retry): {ex.Message}");
+            }
         }
     }
 
@@ -201,13 +212,123 @@ internal sealed class BlockWriter : IDisposable
             FatTrace.Log(FatTraceLevel.Debug, $"BlockWriter: writing sector {sectorId} ({data.Length} bytes).");
         }
 
-        byte[]? doneData = disk.Write(sectorId, data);
+        byte[]? doneData;
+        try
+        {
+            doneData = disk.Write(sectorId, data);
+        }
+        catch
+        {
+            RollbackSingleFailedWrite(user, sectorId, data, cookie);
+            throw;
+        }
+
         if (doneData is null)
         {
+            RollbackSingleFailedWrite(user, sectorId, data, cookie);
             throw new IOException($"Failed to write sector {sectorId}.");
         }
 
         user.WriteComplete(sectorId, doneData, cookie);
+    }
+
+    private void RollbackSingleFailedWrite(IBlockWriterUser user, ulong sectorId, byte[] data, int cookie)
+    {
+        bool canRequeue = requestQueue.MaxLength > 0;
+
+        // Restore the slot to Dirty BEFORE re-enqueuing so another thread cannot call GetDataForWrite
+        // while the slot is still in WritePending.
+        user.WriteFailed(sectorId, data, cookie, keepEnqueued: canRequeue);
+
+        if (!canRequeue)
+        {
+            return;
+        }
+
+        bool reEnqueued = false;
+        lock (queueLock)
+        {
+            if (!requestQueue.Full)
+            {
+                requestQueue.Enqueue(user, sectorId, cookie);
+                reEnqueued = true;
+            }
+        }
+
+        if (!reEnqueued)
+        {
+            user.ClearEnqueuedForWrite(sectorId, cookie);
+        }
+    }
+
+    private void RollbackFailedBatchRun(BlockWriteRequest[] batch, int runStart, List<byte[]> runBuffers, int batchCount)
+    {
+        bool canRequeue = requestQueue.MaxLength > 0;
+
+        // Restore all WritePending slots in the failed run back to Dirty BEFORE re-enqueuing any of them.
+        for (int k = 0; k < runBuffers.Count; k++)
+        {
+            BlockWriteRequest req = batch[runStart + k];
+            req.User.WriteFailed(req.SectorId, runBuffers[k], req.UserCookie, keepEnqueued: canRequeue);
+        }
+
+        int remainingStart = runStart + runBuffers.Count;
+        int remainingCount = batchCount - remainingStart;
+
+        if (!canRequeue)
+        {
+            for (int j = 0; j < remainingCount; j++)
+            {
+                BlockWriteRequest req = batch[remainingStart + j];
+                req.User.ClearEnqueuedForWrite(req.SectorId, req.UserCookie);
+            }
+
+            return;
+        }
+
+        bool[] runReEnqueued = new bool[runBuffers.Count];
+        bool[] remainingReEnqueued = remainingCount > 0 ? new bool[remainingCount] : [];
+
+        lock (queueLock)
+        {
+            for (int k = 0; k < runBuffers.Count; k++)
+            {
+                if (!requestQueue.Full)
+                {
+                    BlockWriteRequest req = batch[runStart + k];
+                    requestQueue.Enqueue(req.User, req.SectorId, req.UserCookie);
+                    runReEnqueued[k] = true;
+                }
+            }
+
+            for (int j = 0; j < remainingCount; j++)
+            {
+                if (!requestQueue.Full)
+                {
+                    BlockWriteRequest req = batch[remainingStart + j];
+                    requestQueue.Enqueue(req.User, req.SectorId, req.UserCookie);
+                    remainingReEnqueued[j] = true;
+                }
+            }
+        }
+
+        for (int k = 0; k < runBuffers.Count; k++)
+        {
+            if (!runReEnqueued[k])
+            {
+                BlockWriteRequest req = batch[runStart + k];
+                req.User.ClearEnqueuedForWrite(req.SectorId, req.UserCookie);
+            }
+        }
+
+        for (int j = 0; j < remainingCount; j++)
+        {
+            if (!remainingReEnqueued[j])
+            {
+                BlockWriteRequest req = batch[remainingStart + j];
+                req.User.ClearEnqueuedForWrite(req.SectorId, req.UserCookie);
+            }
+        }
     }
 
     private void WriteBatch(BlockWriteRequest[] batch, int count)
@@ -270,9 +391,20 @@ internal sealed class BlockWriter : IDisposable
                     FatTrace.Log(FatTraceLevel.Debug, $"BlockWriter: writing sector {first.SectorId} ({firstData.Length} bytes).");
                 }
 
-                byte[]? doneData = disk.Write(first.SectorId, firstData);
+                byte[]? doneData;
+                try
+                {
+                    doneData = disk.Write(first.SectorId, firstData);
+                }
+                catch
+                {
+                    RollbackFailedBatchRun(batch, runStart, runBuffers, count);
+                    throw;
+                }
+
                 if (doneData is null)
                 {
+                    RollbackFailedBatchRun(batch, runStart, runBuffers, count);
                     throw new IOException($"Failed to write sector {first.SectorId}.");
                 }
 
@@ -287,6 +419,7 @@ internal sealed class BlockWriter : IDisposable
                         $"BlockWriter: writing coalesced {runBuffers.Count} blocks at sector {first.SectorId} ({runBytes} bytes).");
                 }
 
+                byte[]? doneData;
                 byte[] merged = ArrayPool<byte>.Shared.Rent(runBytes);
                 try
                 {
@@ -298,15 +431,22 @@ internal sealed class BlockWriter : IDisposable
                         offset += chunk.Length;
                     }
 
-                    byte[]? doneData = disk.Write(first.SectorId, merged, 0, (uint)runBytes);
-                    if (doneData is null)
-                    {
-                        throw new IOException($"Failed to write coalesced {runBuffers.Count} blocks at sector {first.SectorId}.");
-                    }
+                    doneData = disk.Write(first.SectorId, merged, 0, (uint)runBytes);
+                }
+                catch
+                {
+                    RollbackFailedBatchRun(batch, runStart, runBuffers, count);
+                    throw;
                 }
                 finally
                 {
                     ArrayPool<byte>.Shared.Return(merged);
+                }
+
+                if (doneData is null)
+                {
+                    RollbackFailedBatchRun(batch, runStart, runBuffers, count);
+                    throw new IOException($"Failed to write coalesced {runBuffers.Count} blocks at sector {first.SectorId}.");
                 }
 
                 for (int k = 0; k < runBuffers.Count; k++)
