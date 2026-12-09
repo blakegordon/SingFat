@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 
@@ -234,5 +235,82 @@ public sealed class FatRoundTripTests : IDisposable
         }
 
         FatVolume.Unmount();
+    }
+
+    [Fact]
+    public void GrowingDirectoryOnPreDirtiedDiskLeavesZeroedTrailingEntries()
+    {
+        // Pre-fill the entire backing disk with non-zero bytes (0xA5) to simulate a pre-used physical USB stick.
+        byte[] rawDisk = new byte[70000 * 512];
+        Array.Fill(rawDisk, (byte)0xA5);
+
+        using var device = new MemoryBlockDevice(rawDisk, "dirty-usb-fat32");
+        Assert.Equal(
+            FatContractErrorCode.NoError,
+            FatFormatter.Format(device, "DIRTYUSB", new FatFormatSettings(FatFormatType.Fat32, 70000)));
+        Assert.Equal(FatContractErrorCode.NoError, FatVolume.Mount(device, new FatMountSettings(CacheMegabytes: 4)));
+
+        // Grow root directory across multiple clusters (512 B/cluster = 16 entries/cluster),
+        // including a very long filename that itself spans > 1 cluster (20 entries).
+        string extraLongName = $"{new string('x', 220)}.txt";
+        Assert.Equal(FatErrorCode.NoError, FatVolume.CreateFile($"/{extraLongName}"));
+
+        for (int i = 1; i <= 25; i++)
+        {
+            string name = string.Create(CultureInfo.InvariantCulture, $"/A Long Filename Entry For Cluster Growth Test {i:D2}.dat");
+            Assert.Equal(FatErrorCode.NoError, FatVolume.CreateFile(name));
+        }
+
+        // Delete the final file to also exercise LockedUpdateEndOfDirectoryMarker.
+        Assert.Equal(
+            FatErrorCode.NoError,
+            FatVolume.DeleteFile("/A Long Filename Entry For Cluster Growth Test 25.dat"));
+
+        FatVolumeInfo info = FatVolume.Info;
+        FatVolume.Unmount();
+
+        // Walk root directory's cluster chain directly on raw disk bytes and verify zero non-zero trailing bytes past 0x00.
+        ReadOnlySpan<byte> diskSpan = device.AsSpan();
+        int bps = info.BytesPerSector;
+        int spc = info.SectorsPerCluster;
+        int bpc = info.BytesPerCluster;
+        int fatStartByte = (int)info.FirstFatSector * bps;
+        int dataStartSector = (int)info.FirstClusterSector;
+
+        List<uint> rootClusters = [];
+        uint cluster = (uint)info.RootCluster;
+        while (cluster is >= 2 and < 0x0ffffff8)
+        {
+            rootClusters.Add(cluster);
+            cluster = BinaryPrimitives.ReadUInt32LittleEndian(diskSpan.Slice(fatStartByte + ((int)cluster * 4), 4)) & 0x0fffffffu;
+        }
+
+        Assert.True(rootClusters.Count >= 4, $"Expected root directory to span multiple clusters, got {rootClusters.Count}.");
+
+        bool seenEndOfDirectory = false;
+        foreach (uint cl in rootClusters)
+        {
+            int clusterByteOffset = (dataStartSector + (((int)cl - 2) * spc)) * bps;
+            ReadOnlySpan<byte> clusterBytes = diskSpan.Slice(clusterByteOffset, bpc);
+
+            for (int entry = 0; entry < bpc; entry += 32)
+            {
+                ReadOnlySpan<byte> slot = clusterBytes.Slice(entry, 32);
+                if (!seenEndOfDirectory)
+                {
+                    if (slot[0] == 0)
+                    {
+                        seenEndOfDirectory = true;
+                        Assert.All(slot.ToArray(), b => Assert.Equal((byte)0, b));
+                    }
+                }
+                else
+                {
+                    Assert.All(slot.ToArray(), b => Assert.Equal((byte)0, b));
+                }
+            }
+        }
+
+        Assert.True(seenEndOfDirectory);
     }
 }

@@ -224,10 +224,32 @@ public sealed class FatDirectory : FsObject
         Debug.Assert(!IsFixedSize);
         Debug.Assert(blockIndex is not null);
 
-        const int RequestedClusters = 1;
-        bool success = FatVolume.Fat.GrowChain(blockIndex, RequestedClusters, out int actualClusters);
-        Debug.Assert(success == (actualClusters == RequestedClusters));
-        return success;
+        int oldClusterCount = blockIndex.Count;
+        int entriesPerBlock = DirectoryEntriesPerBlock;
+        int targetClusterCount = (requestedEntryCount + entriesPerBlock - 1) / entriesPerBlock;
+        int neededClusters = targetClusterCount - oldClusterCount;
+
+        while (neededClusters > 0)
+        {
+            int request = Math.Min(neededClusters, Fat.MaxAllocationLength);
+            if (!FatVolume.Fat.GrowChain(blockIndex, request, out int actualClusters))
+            {
+                FatVolume.Fat.TruncateChain(blockIndex, oldClusterCount);
+                return false;
+            }
+
+            neededClusters -= actualClusters;
+        }
+
+        // Zero every newly allocated directory cluster so stale disk bytes never appear past the 0x00 end marker.
+        for (int i = oldClusterCount; i < blockIndex.Count; i++)
+        {
+            bool ok = blockIndex.Lookup(i, out int newCluster);
+            Debug.Assert(ok);
+            FatVolume.ClusterCache.ZeroBlock((uint)newCluster);
+        }
+
+        return true;
     }
 
     private void LockedInitializeNewDirectory(int newDirectoryCluster)
