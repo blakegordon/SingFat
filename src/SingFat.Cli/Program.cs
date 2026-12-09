@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.Versioning;
 using System.Text;
 
 namespace SingFat.Cli;
@@ -36,6 +37,7 @@ internal static class Program
             int exitCode = remaining[0].ToUpperInvariant() switch
             {
                 "FORMAT" => RunFormat(remaining[1..]),
+                "PROBE" => RunProbe(remaining[1..]),
                 "INFO" => RunInfo(remaining[1..]),
                 "LS" => RunList(remaining[1..]),
                 "STAT" => RunStat(remaining[1..]),
@@ -144,18 +146,19 @@ internal static class Program
         Console.WriteLine("  -vv, --debug         Include per-sector writes, FAT chain alloc/free, and cache allocations (to stderr)");
         Console.WriteLine("  -m, --trace-methods  Print ClassName.MethodName on every SingFat method entry (independent of -v/-vv, to stderr)");
         Console.WriteLine();
-        Console.WriteLine("Usage:");
-        Console.WriteLine("  singfat format <image> [--sectors <N> | --size-mb <MB>] [--fat <auto|12|16|32>] [--label <LABEL>] [--overwrite]");
-        Console.WriteLine("  singfat info <image>");
-        Console.WriteLine("  singfat ls <image> [path]");
-        Console.WriteLine("  singfat stat <image> <path>");
-        Console.WriteLine("  singfat mkdir <image> <path>");
-        Console.WriteLine("  singfat rmdir <image> <path>");
-        Console.WriteLine("  singfat write <image> <fat-path> <text>");
-        Console.WriteLine("  singfat cat <image> <fat-path>");
-        Console.WriteLine("  singfat put <image> <host-file> <fat-path>");
-        Console.WriteLine("  singfat get <image> <fat-path> <host-file>");
-        Console.WriteLine("  singfat rm <image> <fat-path>");
+        Console.WriteLine("Usage (use an .img file path OR a Windows removable/USB drive such as E: or \\\\.\\E:):");
+        Console.WriteLine("  singfat probe <drive>");
+        Console.WriteLine("  singfat format <target> [--sectors <N> | --size-mb <MB>] [--fat <auto|12|16|32>] [--label <LABEL>] [--overwrite] [--yes]");
+        Console.WriteLine("  singfat info <target>");
+        Console.WriteLine("  singfat ls <target> [path]");
+        Console.WriteLine("  singfat stat <target> <path>");
+        Console.WriteLine("  singfat mkdir <target> <path>");
+        Console.WriteLine("  singfat rmdir <target> <path>");
+        Console.WriteLine("  singfat write <target> <fat-path> <text>");
+        Console.WriteLine("  singfat cat <target> <fat-path>");
+        Console.WriteLine("  singfat put <target> <host-file> <fat-path>");
+        Console.WriteLine("  singfat get <target> <fat-path> <host-file>");
+        Console.WriteLine("  singfat rm <target> <fat-path>");
     }
 
     private static void TraceCli(string message)
@@ -166,9 +169,15 @@ internal static class Program
         }
     }
 
+    private static IBlockDevice OpenExistingDevice(string targetPath, bool readOnly) =>
+        OperatingSystem.IsWindows() &&
+        WindowsVolumeBlockDevice.TryNormalizeDriveVolumePath(targetPath, out _, out _, out _)
+            ? WindowsVolumeBlockDevice.Open(targetPath, readOnly: readOnly)
+            : FileBlockDevice.Open(targetPath, readOnly: readOnly);
+
     private static int WithMountedImage(string imagePath, bool readOnly, Func<int> action)
     {
-        using FileBlockDevice device = FileBlockDevice.Open(imagePath, readOnly: readOnly);
+        using IBlockDevice device = OpenExistingDevice(imagePath, readOnly: readOnly);
         var settings = new FatMountSettings(ReadOnly: readOnly);
         FatContractErrorCode error = FatVolume.Mount(device, settings);
         if (error != FatContractErrorCode.NoError)
@@ -187,11 +196,128 @@ internal static class Program
         }
     }
 
+    private static int RunProbe(string[] args)
+    {
+        if (args.Length != 1)
+        {
+            Console.Error.WriteLine("Usage: singfat probe <drive>   (e.g. E: or \\\\.\\E:)");
+            return 2;
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            Console.Error.WriteLine("Raw volume probing is only supported on Windows.");
+            return 1;
+        }
+
+        WindowsVolumeDetails details = WindowsVolumeBlockDevice.Inspect(args[0], requireRemovableOrUsb: false);
+        PrintVolumeDetails(details);
+
+        bool eligible = details.IsRemovableMedia || details.IsUsbOrCardBus;
+        Console.WriteLine($"Write-Eligible:   {(eligible ? "Yes (removable/USB)" : "NO (refused: non-removable, non-USB)")}");
+        if (details.BytesPerSector == FileBlockDevice.DefaultBytesPerSector && details.TotalSectors >= FatFormatter.MinimumSectors)
+        {
+            FatVersion autoVersion = FatFormatter.GetFatVersion(FatFormatType.Automatic, details.TotalSectors);
+            Console.WriteLine($"Auto Format Type: {autoVersion}");
+        }
+
+        return 0;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void PrintVolumeDetails(WindowsVolumeDetails details)
+    {
+        double sizeMiB = details.TotalBytes / (1024.0 * 1024.0);
+        Console.WriteLine($"Volume:           {details.DevicePath} ({details.RootPath})");
+        Console.WriteLine($"Device Model:     {details.DeviceModel}");
+        Console.WriteLine($"Drive / Bus:      {details.DriveType} / {details.BusType}");
+        Console.WriteLine($"Current Volume:   '{details.CurrentVolumeLabel}' ({details.CurrentFileSystem})");
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Size:             {sizeMiB:F1} MiB ({details.TotalSectors:N0} sectors x {details.BytesPerSector} bytes)"));
+        string mbrInfo = details.PartitionStyle == WindowsPartitionStyle.Mbr
+            ? string.Create(CultureInfo.InvariantCulture, $", mbrType=0x{details.MbrPartitionType:X2}")
+            : string.Empty;
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Partition:        {details.PartitionStyle} (startSector={details.StartSector}{mbrInfo})"));
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static int RunFormatRawWindowsVolume(
+        string volumePath,
+        long requestedSectors,
+        FatFormatType formatType,
+        string label,
+        bool assumeYes)
+    {
+        WindowsVolumeDetails details = WindowsVolumeBlockDevice.Inspect(volumePath, requireRemovableOrUsb: true);
+
+        if (details.BytesPerSector != FileBlockDevice.DefaultBytesPerSector)
+        {
+            Console.Error.WriteLine(
+                $"Volume '{details.DevicePath}' uses {details.BytesPerSector}-byte logical sectors; SingFat currently requires {FileBlockDevice.DefaultBytesPerSector}-byte sectors.");
+            return 1;
+        }
+
+        long targetSectors = requestedSectors > 0 ? requestedSectors : details.TotalSectors;
+        if (targetSectors > details.TotalSectors)
+        {
+            Console.Error.WriteLine(
+                $"Requested sector count ({targetSectors}) exceeds volume size ({details.TotalSectors} sectors).");
+            return 1;
+        }
+
+        FatVersion plannedVersion = FatFormatter.GetFatVersion(formatType, targetSectors);
+        string upperLabel = label.ToUpperInvariant();
+
+        Console.WriteLine("Target raw Windows volume:");
+        PrintVolumeDetails(details);
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Planned Format:   {plannedVersion}, label '{upperLabel}' ({targetSectors:N0} sectors)"));
+
+        if (!assumeYes)
+        {
+            string expectedConfirmation = $"FORMAT {details.DriveLetter}:";
+            Console.WriteLine();
+            Console.WriteLine($"WARNING: ALL DATA ON {details.RootPath} WILL BE PERMANENTLY ERASED!");
+            Console.Write($"Type '{expectedConfirmation}' to proceed: ");
+            string? response = Console.ReadLine()?.Trim();
+            if (!string.Equals(response, expectedConfirmation, StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine("Format cancelled.");
+                return 1;
+            }
+        }
+
+        using WindowsVolumeBlockDevice device = WindowsVolumeBlockDevice.Open(volumePath, readOnly: false);
+        var settings = new FatFormatSettings(formatType, targetSectors, device.BytesPerSector);
+        FatContractErrorCode error = FatFormatter.Format(device, label, settings);
+        if (error != FatContractErrorCode.NoError)
+        {
+            Console.Error.WriteLine($"Format failed: {error}");
+            return 1;
+        }
+
+        if (device.TryUpdateMbrPartitionType(plannedVersion, out byte updatedType))
+        {
+            Console.WriteLine($"Updated MBR partition type to 0x{updatedType:X2} ({plannedVersion}).");
+        }
+
+        device.Flush();
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Formatted raw volume '{device.Name}' as {plannedVersion} ({targetSectors:N0} sectors, label '{upperLabel}')."));
+        Console.WriteLine($"Windows will automatically remount '{details.RootPath}' on next access.");
+        return 0;
+    }
+
     private static int RunFormat(string[] args)
     {
         if (args.Length < 1)
         {
-            Console.Error.WriteLine("Usage: singfat format <image> [--sectors <N> | --size-mb <MB>] [--fat <auto|12|16|32>] [--label <LABEL>] [--overwrite]");
+            Console.Error.WriteLine("Usage: singfat format <target> [--sectors <N> | --size-mb <MB>] [--fat <auto|12|16|32>] [--label <LABEL>] [--overwrite] [--yes]");
             return 2;
         }
 
@@ -200,6 +326,7 @@ internal static class Program
         var formatType = FatFormatType.Automatic;
         string label = "SINGFAT";
         bool overwrite = false;
+        bool assumeYes = false;
 
         for (int i = 1; i < args.Length; i++)
         {
@@ -221,10 +348,19 @@ internal static class Program
                 case "--overwrite":
                     overwrite = true;
                     break;
+                case "--yes":
+                    assumeYes = true;
+                    break;
                 default:
                     Console.Error.WriteLine($"Unrecognized or incomplete option '{args[i]}'.");
                     return 2;
             }
+        }
+
+        if (OperatingSystem.IsWindows() &&
+            WindowsVolumeBlockDevice.TryNormalizeDriveVolumePath(imagePath, out _, out _, out _))
+        {
+            return RunFormatRawWindowsVolume(imagePath, sectors, formatType, label, assumeYes);
         }
 
         using FileBlockDevice device = sectors > 0

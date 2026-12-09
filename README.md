@@ -38,6 +38,24 @@ dotnet run --project src/SingFat.Cli -- stat demo.img "/docs/Hello Singularity.t
 dotnet run --project src/SingFat.Cli -- cat demo.img "/docs/Hello Singularity.txt"
 ```
 
+### Formatting a Real USB Flash Drive (Windows, Administrator Terminal)
+
+`SingFat` also includes `WindowsVolumeBlockDevice`, which targets a removable/USB drive-letter volume (e.g. `E:` or `\\.\E:`) directly using Win32 raw-volume I/O (`FSCTL_LOCK_VOLUME`, `FSCTL_DISMOUNT_VOLUME`, sector-aligned unbuffered writes, and MBR partition type updates). System drives and non-removable/non-USB disks are refused automatically.
+
+```powershell
+# 1. Inspect the flash drive read-only first to verify drive letter, model, and size
+dotnet run --project src/SingFat.Cli -- probe E:
+
+# 2. Format the USB drive directly with SingFat (prompts for 'FORMAT E:' confirmation)
+dotnet run --project src/SingFat.Cli -- -v format E: --label SINGUSB
+
+# 3. Create files directly on the raw USB volume (then browse E:\ in Windows Explorer!)
+dotnet run --project src/SingFat.Cli -- mkdir E: /singularity
+dotnet run --project src/SingFat.Cli -- write E: "/singularity/hello.txt" "Formatted by Singularity FAT on .NET 11!"
+dotnet run --project src/SingFat.Cli -- info E:
+dotnet run --project src/SingFat.Cli -- ls E: /singularity
+```
+
 ## Porting Notes
 
 - Preserves Singularity's static `FatVolume` architecture and internal algorithms (`Bitmap`, `OpenHash`, `DHashtable`, `BlockIndex`, `BlockCache`, `BlockWriter`, `Bpb`, `FsInfo32`, `Fat12`, `Fat16`, `Fat32`, `FatFormatter`, `DirectoryEntry`, `LongDirectoryEntry`, `FatFile`, `FatDirectory`, `PathUtils`, `PathOpen`).
