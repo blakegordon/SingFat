@@ -7,16 +7,37 @@ namespace SingFat.Cli;
 
 internal static class Program
 {
-    private readonly record struct GlobalOptions(FatTraceLevel TraceLevel, bool TraceMethods);
+    private readonly record struct GlobalOptions(
+        FatTraceLevel TraceLevel,
+        bool TraceMethods,
+        int CacheMegabytes,
+        int WriteQueueSize);
+
+    private static int mountCacheMb = FatMountSettings.DefaultCacheMegabytes;
+    private static int mountWriteQueue = FatMountSettings.DefaultWriteQueueSize;
 
     public static int Main(string[] args)
     {
-        GlobalOptions options = ExtractGlobalOptions(args, out string[] remaining);
+        GlobalOptions options;
+        string[] remaining;
+        try
+        {
+            options = ExtractGlobalOptions(args, out remaining);
+        }
+        catch (ArgumentException ex)
+        {
+            Console.Error.WriteLine($"Error: {ex.Message}");
+            return 2;
+        }
+
         if (remaining.Length == 0 || IsHelpArg(remaining[0]))
         {
             PrintUsage();
             return 0;
         }
+
+        mountCacheMb = options.CacheMegabytes;
+        mountWriteQueue = options.WriteQueueSize;
 
         if (options.TraceLevel != FatTraceLevel.None)
         {
@@ -69,6 +90,8 @@ internal static class Program
             FatTrace.Sink = null;
             FatTrace.MinimumLevel = FatTraceLevel.Debug;
             FatMethodTrace.Sink = null;
+            mountCacheMb = FatMountSettings.DefaultCacheMegabytes;
+            mountWriteQueue = FatMountSettings.DefaultWriteQueueSize;
         }
     }
 
@@ -76,12 +99,16 @@ internal static class Program
     {
         var level = FatTraceLevel.None;
         bool traceMethods = false;
+        int cacheMb = FatMountSettings.DefaultCacheMegabytes;
+        int writeQueue = FatMountSettings.DefaultWriteQueueSize;
         List<string> kept = [];
         bool isWriteText = false;
         int writePositionalCount = 0;
 
-        foreach (string arg in args)
+        for (int i = 0; i < args.Length; i++)
         {
+            string arg = args[i];
+
             // For `write <image> <fat-path> <text...>`, stop extracting flags once <text> starts.
             if (isWriteText && writePositionalCount >= 2)
             {
@@ -111,6 +138,30 @@ internal static class Program
                 continue;
             }
 
+            if (arg == "--cache-mb")
+            {
+                if (i + 1 >= args.Length ||
+                    !int.TryParse(args[++i], CultureInfo.InvariantCulture, out cacheMb) ||
+                    cacheMb <= 0)
+                {
+                    throw new ArgumentException("Option '--cache-mb' requires a positive integer value.", nameof(args));
+                }
+
+                continue;
+            }
+
+            if (arg == "--write-queue")
+            {
+                if (i + 1 >= args.Length ||
+                    !int.TryParse(args[++i], CultureInfo.InvariantCulture, out writeQueue) ||
+                    writeQueue < 0)
+                {
+                    throw new ArgumentException("Option '--write-queue' requires a non-negative integer value.", nameof(args));
+                }
+
+                continue;
+            }
+
             if (kept.Count == 0 && arg.Equals("WRITE", StringComparison.OrdinalIgnoreCase))
             {
                 isWriteText = true;
@@ -124,7 +175,7 @@ internal static class Program
         }
 
         remaining = [.. kept];
-        return new GlobalOptions(level, traceMethods);
+        return new GlobalOptions(level, traceMethods, cacheMb, writeQueue);
     }
 
     private static bool IsHelpArg(string arg) =>
@@ -145,6 +196,8 @@ internal static class Program
         Console.WriteLine("  -v, --verbose        Trace format/mount/unmount geometry, cache & I/O stats, and CLI actions (to stderr)");
         Console.WriteLine("  -vv, --debug         Include per-sector writes, FAT chain alloc/free, and cache allocations (to stderr)");
         Console.WriteLine("  -m, --trace-methods  Print ClassName.MethodName on every SingFat method entry (independent of -v/-vv, to stderr)");
+        Console.WriteLine($"  --cache-mb <MB>      Block cache size in MiB (default: {FatMountSettings.DefaultCacheMegabytes}, max: {FatMountSettings.MaxCacheMegabytes})");
+        Console.WriteLine($"  --write-queue <N>    Async write-behind queue depth (default: {FatMountSettings.DefaultWriteQueueSize}, 0 = sync)");
         Console.WriteLine();
         Console.WriteLine("Usage (use an .img file path OR a Windows removable/USB drive such as E: or \\\\.\\E:):");
         Console.WriteLine("  singfat probe <drive>");
@@ -178,7 +231,10 @@ internal static class Program
     private static int WithMountedImage(string imagePath, bool readOnly, Func<int> action)
     {
         using IBlockDevice device = OpenExistingDevice(imagePath, readOnly: readOnly);
-        var settings = new FatMountSettings(ReadOnly: readOnly);
+        var settings = new FatMountSettings(
+            ReadOnly: readOnly,
+            CacheMegabytes: mountCacheMb,
+            WriteQueueSize: mountWriteQueue);
         FatContractErrorCode error = FatVolume.Mount(device, settings);
         if (error != FatContractErrorCode.NoError)
         {

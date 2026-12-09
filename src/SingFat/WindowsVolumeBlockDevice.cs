@@ -20,7 +20,6 @@ public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
     private const uint FileShareWrite = 0x00000002;
     private const uint OpenExisting = 3;
     private const uint FileFlagNoBuffering = 0x20000000;
-    private const uint FileFlagWriteThrough = 0x80000000;
     private const uint FileBegin = 0;
 
     private const uint DriveRemovable = 2;
@@ -453,15 +452,16 @@ public sealed unsafe partial class WindowsVolumeBlockDevice : IBlockDevice
     private static SafeFileHandle OpenHandle(string devicePath, bool readOnly)
     {
         uint access = readOnly ? GenericRead : GenericRead | GenericWrite;
-        uint flags = readOnly ? FileFlagNoBuffering : FileFlagNoBuffering | FileFlagWriteThrough;
 
+        // Keep FILE_FLAG_NO_BUFFERING for direct sector-aligned I/O, without FILE_FLAG_WRITE_THROUGH
+        // so sequential bulk writes aren't stalled per-command; Flush() / Dispose() call FlushFileBuffers.
         SafeFileHandle handle = NativeMethods.CreateFileW(
             devicePath,
             access,
             FileShareRead | FileShareWrite,
             null,
             OpenExisting,
-            flags,
+            FileFlagNoBuffering,
             IntPtr.Zero);
 
         if (!handle.IsInvalid)

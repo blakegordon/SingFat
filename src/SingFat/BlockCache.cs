@@ -633,6 +633,35 @@ internal sealed class BlockCache : IBlockWriterUser
         }
     }
 
+    bool IBlockWriterUser.TryGetDataForWrite(ulong sectorId, int cookie, out byte[]? buffer)
+    {
+        uint line = GetCacheLine(SectorToBlockId(sectorId));
+        BlockCacheNode[] cacheLine = cache[line];
+
+        Monitor.Enter(cacheLine);
+        try
+        {
+            int nodeIndex = cookie;
+            Debug.Assert(nodeIndex >= 0 && nodeIndex < cacheLine.Length);
+            Debug.Assert(cacheLine[nodeIndex].SectorId == sectorId);
+            Debug.Assert(cacheLine[nodeIndex].State is NodeState.Dirty or NodeState.DirtyBorrowed);
+
+            if (cacheLine[nodeIndex].State == NodeState.DirtyBorrowed)
+            {
+                buffer = null;
+                return false;
+            }
+
+            buffer = cacheLine[nodeIndex].Acquire();
+            cacheLine[nodeIndex].AcquiredTransition(NodeState.WritePending, cacheTicks[line]++);
+            return true;
+        }
+        finally
+        {
+            Monitor.Exit(cacheLine);
+        }
+    }
+
     void IBlockWriterUser.WriteComplete(ulong sectorId, byte[] blockData, int cookie)
     {
         uint line = GetCacheLine(SectorToBlockId(sectorId));
@@ -676,11 +705,8 @@ internal sealed class BlockCache : IBlockWriterUser
 
     private static void SizeCache(BlockCacheConfiguration config, out uint stride, out uint associativity)
     {
-        uint maxBlocks = config.MaxCacheKb * 1024 / config.BytesPerBlock;
-        if (maxBlocks > config.TotalBlocks)
-        {
-            maxBlocks = config.TotalBlocks;
-        }
+        ulong maxBlocks64 = config.MaxCacheKb * 1024UL / config.BytesPerBlock;
+        uint maxBlocks = maxBlocks64 > config.TotalBlocks ? config.TotalBlocks : (uint)maxBlocks64;
 
         if (maxBlocks == 0)
         {

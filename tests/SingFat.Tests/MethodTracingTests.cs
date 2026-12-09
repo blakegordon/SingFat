@@ -89,7 +89,7 @@ public sealed class MethodTracingTests : IDisposable
         Assert.Contains(("FatVolume", "NormalizePath"), captured);
         Assert.Contains(("BlockCache", "GetCandidateNode"), captured);
         Assert.Contains(("BlockWriter", "WorkerMain"), captured);
-        Assert.Contains(("BlockWriter", "WriteBlock"), captured);
+        Assert.Contains(("BlockWriter", "WriteBatch"), captured);
         Assert.Contains(("MemoryBlockDevice", "ReadSectors"), captured);
         Assert.Contains(("MemoryBlockDevice", "WriteSectors"), captured);
         Assert.Contains(("Fat12", "AllocateChain"), captured);

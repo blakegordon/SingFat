@@ -10,7 +10,7 @@ internal readonly record struct HostCopySummary(
 
 internal static class HostCopy
 {
-    private const int StreamBufferSize = 65536;
+    private const int StreamBufferSize = 1024 * 1024;
 
     private readonly record struct CopyEntry(
         string? HostFilePath,
@@ -285,8 +285,19 @@ internal static class HostCopy
         }
 
         FatFile fatFile = created.Value!;
+        bool succeeded = false;
         try
         {
+            if (hostStream.Length > 0)
+            {
+                FatFileError preallocError = fatFile.Preallocate(hostStream.Length);
+                if (preallocError != FatFileError.NoError)
+                {
+                    throw new IOException(
+                        $"Failed to preallocate {hostStream.Length} bytes for '{targetFatPath}': {preallocError}");
+                }
+            }
+
             long offset = 0;
             int bytesRead;
             while ((bytesRead = hostStream.Read(buffer, 0, buffer.Length)) > 0)
@@ -300,11 +311,16 @@ internal static class HostCopy
                 offset += write.BytesTransferred;
             }
 
+            succeeded = true;
             return offset;
         }
         finally
         {
             fatFile.Close();
+            if (!succeeded)
+            {
+                _ = FatVolume.DeleteFile(targetFatPath);
+            }
         }
     }
 

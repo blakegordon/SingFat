@@ -72,6 +72,66 @@ public sealed class FatFile : FsObject
         return new FatIoResult(error, bytesRead);
     }
 
+    /// <summary>
+    /// Pre-allocates the file's cluster chain and updates the directory entry up front for callers
+    /// that are about to write the full range <c>[0..newLength)</c> sequentially, avoiding repeated
+    /// FAT chain growth on every write chunk.
+    /// </summary>
+    public FatFileError Preallocate(long newLength)
+    {
+        if (FatVolume.IsReadOnly || IsReadOnly)
+        {
+            return FatFileError.ReadOnly;
+        }
+
+        if (newLength is < 0 or > MaxFileBytes)
+        {
+            return FatFileError.BadFileOffset;
+        }
+
+        lock (fileLock)
+        {
+            uint targetBytes = (uint)newLength;
+            if (targetBytes <= bytes)
+            {
+                return FatFileError.NoError;
+            }
+
+            uint oldBytes = bytes;
+            int oldClusterCount = blockIndex.Count;
+
+            if (oldClusterCount == 0)
+            {
+                if (!LockedAllocateFileSpace(targetBytes))
+                {
+                    return FatFileError.NoSpace;
+                }
+            }
+            else if (!LockedGrowFileSpace(targetBytes))
+            {
+                return FatFileError.NoSpace;
+            }
+
+            bytes = targetBytes;
+
+            // Zero a newly allocated trailing partial cluster (no disk read) so slack bytes past EOF stay clean.
+            if (targetBytes % BytesPerCluster != 0 && blockIndex.Count > oldClusterCount)
+            {
+                ZeroCluster(blockIndex.Count - 1);
+            }
+
+            if (oldBytes == 0u)
+            {
+                UpdateFirstCluster((uint)FirstCluster);
+            }
+
+            UpdateFileSize(bytes);
+        }
+
+        Debug.Assert(blockIndex.Count == (bytes + BytesPerCluster - 1) / BytesPerCluster);
+        return FatFileError.NoError;
+    }
+
     public FatIoResult Write(byte[] srcBuffer, int srcOffset, long fileOffset, int bytesToWrite)
     {
         ArgumentNullException.ThrowIfNull(srcBuffer);

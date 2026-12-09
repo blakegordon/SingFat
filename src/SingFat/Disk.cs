@@ -66,7 +66,7 @@ internal sealed class Disk(IBlockDevice device)
     internal byte[]? Write(ulong sectorId, byte[] data, uint dataStart, uint dataBytesToWrite)
     {
         Debug.Assert(sectorId < TotalSectors);
-        Debug.Assert(data.Length % BytesPerSector == 0);
+        Debug.Assert(dataBytesToWrite % BytesPerSector == 0);
         Debug.Assert(dataStart <= data.Length);
         Debug.Assert(dataStart + dataBytesToWrite <= data.Length);
 

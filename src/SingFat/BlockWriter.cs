@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Security.Cryptography;
 
@@ -7,50 +8,58 @@ internal interface IBlockWriterUser
 {
     byte[] GetDataForWrite(ulong sectorId, int cookie);
 
+    bool TryGetDataForWrite(ulong sectorId, int cookie, out byte[]? buffer);
+
     void WriteComplete(ulong sectorId, byte[] buffer, int cookie);
 }
 
+internal readonly record struct BlockWriteRequest(IBlockWriterUser User, ulong SectorId, int UserCookie);
+
 internal sealed class RequestQueue(uint maxLength)
 {
-    private readonly record struct Request(IBlockWriterUser User, ulong SectorId, int UserCookie);
-
-    private readonly Request[] requests = new Request[maxLength];
+    private readonly BlockWriteRequest[] requests = new BlockWriteRequest[maxLength];
     private int head;
-    private int length;
 
     internal int MaxLength => requests.Length;
 
-    internal bool Full => length == requests.Length;
+    internal int Count { get; private set; }
 
-    internal bool Empty => length == 0;
+    internal bool Full => Count == requests.Length;
+
+    internal bool Empty => Count == 0;
 
     internal void Enqueue(IBlockWriterUser user, ulong theSectorId, int userCookie)
     {
         Debug.Assert(!Full);
-        int index = (head + length) % requests.Length;
-        requests[index] = new Request(user, theSectorId, userCookie);
-        length++;
+        int index = (head + Count) % requests.Length;
+        requests[index] = new BlockWriteRequest(user, theSectorId, userCookie);
+        Count++;
     }
 
-    internal void Dequeue(out IBlockWriterUser user, out ulong sectorId, out int userCookie)
+    internal int Drain(Span<BlockWriteRequest> destination)
     {
-        Debug.Assert(length != 0);
-        Request req = requests[head];
-        user = req.User;
-        sectorId = req.SectorId;
-        userCookie = req.UserCookie;
-        head = (head + 1) % MaxLength;
-        length--;
+        int toDrain = Math.Min(Count, destination.Length);
+        for (int i = 0; i < toDrain; i++)
+        {
+            destination[i] = requests[head];
+            requests[head] = default;
+            head = (head + 1) % requests.Length;
+            Count--;
+        }
+
+        return toDrain;
     }
 }
 
 /// <summary>
-/// Port of Singularity's BlockWriter responsible for synchronous or asynchronous dirty-block flushing.
+/// Port of Singularity's BlockWriter responsible for synchronous or asynchronous dirty-block flushing,
+/// enhanced with LBA-sorted batch coalescing for bulk sequential writes.
 /// </summary>
 internal sealed class BlockWriter : IDisposable
 {
     private const int MinimumSleepSecs = 5;
     private const int MaximumSleepSecs = 15;
+    private const int MaxCoalescedWriteBytes = 1024 * 1024; // 1 MiB max per coalesced disk write
 
     private readonly Lock queueLock = new();
     private readonly AutoResetEvent wakeEvent = new(false);
@@ -91,7 +100,7 @@ internal sealed class BlockWriter : IDisposable
         }
 
         // Drain any writes that were still queued when the worker exited.
-        FlushQueue();
+        _ = FlushQueue();
 
         if (diskDirtied)
         {
@@ -116,7 +125,7 @@ internal sealed class BlockWriter : IDisposable
         while (!shutdown)
         {
             int secs = RandomNumberGenerator.GetInt32(MinimumSleepSecs, MaximumSleepSecs);
-            wakeEvent.WaitOne(TimeSpan.FromSeconds(secs));
+            _ = wakeEvent.WaitOne(TimeSpan.FromSeconds(secs));
             FatTrace.Log(FatTraceLevel.Debug, "BlockWriter worker flushing.");
 
             if (diskDirtied && FatVolume.FatVersion == FatVersion.Fat32)
@@ -125,18 +134,17 @@ internal sealed class BlockWriter : IDisposable
                 fat32.UpdateFsInfo32();
             }
 
-            FlushQueue();
+            _ = FlushQueue();
         }
     }
 
     internal int FlushQueue()
     {
-        int done = 0;
+        int totalDone = 0;
         for (; ; )
         {
-            IBlockWriterUser? user;
-            ulong sectorId;
-            int userCookie;
+            BlockWriteRequest[] batch;
+            int drained;
 
             lock (queueLock)
             {
@@ -145,28 +153,47 @@ internal sealed class BlockWriter : IDisposable
                     break;
                 }
 
-                requestQueue.Dequeue(out user, out sectorId, out userCookie);
+                batch = new BlockWriteRequest[requestQueue.Count];
+                drained = requestQueue.Drain(batch);
             }
 
-            if (user is not null)
+            if (drained > 0)
             {
-                WriteBlock(user, sectorId, userCookie);
-                done++;
+                WriteBatch(batch, drained);
+                totalDone += drained;
             }
         }
 
-        return done;
+        return totalDone;
     }
 
-    private void WriteBlock(IBlockWriterUser user, ulong sectorId, int cookie)
+    private void EnsureDiskMarkedDirty()
     {
-        Debug.Assert(writesAllowed);
-
-        if (!diskDirtied)
+        if (diskDirtied)
         {
-            diskDirtied = true;
+            return;
+        }
+
+        bool shouldClearCleanBit = false;
+        lock (queueLock)
+        {
+            if (!diskDirtied)
+            {
+                diskDirtied = true;
+                shouldClearCleanBit = true;
+            }
+        }
+
+        if (shouldClearCleanBit)
+        {
             FatVolume.Fat.CleanShutdown = false;
         }
+    }
+
+    private void WriteSingleBlock(IBlockWriterUser user, ulong sectorId, int cookie)
+    {
+        Debug.Assert(writesAllowed);
+        EnsureDiskMarkedDirty();
 
         byte[] data = user.GetDataForWrite(sectorId, cookie);
         if (FatTrace.IsEnabled(FatTraceLevel.Debug))
@@ -183,41 +210,152 @@ internal sealed class BlockWriter : IDisposable
         user.WriteComplete(sectorId, doneData, cookie);
     }
 
+    private void WriteBatch(BlockWriteRequest[] batch, int count)
+    {
+        Debug.Assert(writesAllowed);
+        EnsureDiskMarkedDirty();
+
+        if (count == 1)
+        {
+            BlockWriteRequest only = batch[0];
+            WriteSingleBlock(only.User, only.SectorId, only.UserCookie);
+            return;
+        }
+
+        // Sort ascending by LBA so FAT/metadata and contiguous file clusters coalesce into bulk sequential writes.
+        batch.AsSpan(0, count).Sort(static (a, b) => a.SectorId.CompareTo(b.SectorId));
+
+        List<byte[]> runBuffers = [];
+        int index = 0;
+
+        while (index < count)
+        {
+            BlockWriteRequest first = batch[index];
+            byte[] firstData = first.User.GetDataForWrite(first.SectorId, first.UserCookie);
+
+            runBuffers.Clear();
+            runBuffers.Add(firstData);
+
+            int runStart = index;
+            int runEnd = index + 1;
+            int runBytes = firstData.Length;
+            int blockSize = firstData.Length;
+            ulong nextExpectedSector = first.SectorId + (ulong)(blockSize / Disk.BytesPerSector);
+
+            while (runEnd < count && runBytes + blockSize <= MaxCoalescedWriteBytes)
+            {
+                BlockWriteRequest candidate = batch[runEnd];
+                if (!ReferenceEquals(candidate.User, first.User) ||
+                    candidate.SectorId != nextExpectedSector)
+                {
+                    break;
+                }
+
+                // Non-blocking acquisition while holding earlier WritePending blocks prevents AB-BA deadlocks.
+                if (!candidate.User.TryGetDataForWrite(candidate.SectorId, candidate.UserCookie, out byte[]? candidateData))
+                {
+                    break;
+                }
+
+                runBuffers.Add(candidateData!);
+                runBytes += candidateData!.Length;
+                nextExpectedSector += (ulong)(candidateData.Length / Disk.BytesPerSector);
+                runEnd++;
+            }
+
+            if (runBuffers.Count == 1)
+            {
+                if (FatTrace.IsEnabled(FatTraceLevel.Debug))
+                {
+                    FatTrace.Log(FatTraceLevel.Debug, $"BlockWriter: writing sector {first.SectorId} ({firstData.Length} bytes).");
+                }
+
+                byte[]? doneData = disk.Write(first.SectorId, firstData);
+                if (doneData is null)
+                {
+                    throw new IOException($"Failed to write sector {first.SectorId}.");
+                }
+
+                first.User.WriteComplete(first.SectorId, doneData, first.UserCookie);
+            }
+            else
+            {
+                if (FatTrace.IsEnabled(FatTraceLevel.Debug))
+                {
+                    FatTrace.Log(
+                        FatTraceLevel.Debug,
+                        $"BlockWriter: writing coalesced {runBuffers.Count} blocks at sector {first.SectorId} ({runBytes} bytes).");
+                }
+
+                byte[] merged = ArrayPool<byte>.Shared.Rent(runBytes);
+                try
+                {
+                    int offset = 0;
+                    for (int k = 0; k < runBuffers.Count; k++)
+                    {
+                        byte[] chunk = runBuffers[k];
+                        Buffer.BlockCopy(chunk, 0, merged, offset, chunk.Length);
+                        offset += chunk.Length;
+                    }
+
+                    byte[]? doneData = disk.Write(first.SectorId, merged, 0, (uint)runBytes);
+                    if (doneData is null)
+                    {
+                        throw new IOException($"Failed to write coalesced {runBuffers.Count} blocks at sector {first.SectorId}.");
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(merged);
+                }
+
+                for (int k = 0; k < runBuffers.Count; k++)
+                {
+                    BlockWriteRequest req = batch[runStart + k];
+                    req.User.WriteComplete(req.SectorId, runBuffers[k], req.UserCookie);
+                }
+            }
+
+            index = runEnd;
+        }
+    }
+
     internal bool Enqueue(IBlockWriterUser user, ulong sectorId, int userCookie)
     {
         Debug.Assert(writesAllowed);
 
-        IBlockWriterUser? pushUser = null;
-        ulong pushSectorId = 0;
-        int pushUserCookie = 0;
-
         if (requestQueue.MaxLength == 0)
         {
-            pushUser = user;
-            pushSectorId = sectorId;
-            pushUserCookie = userCookie;
-        }
-        else
-        {
-            lock (queueLock)
-            {
-                if (requestQueue.Full)
-                {
-                    requestQueue.Dequeue(out pushUser, out pushSectorId, out pushUserCookie);
-                }
-
-                requestQueue.Enqueue(user, sectorId, userCookie);
-            }
+            WriteSingleBlock(user, sectorId, userCookie);
+            return true;
         }
 
-        if (pushUser is not null)
+        BlockWriteRequest[]? overflowBatch = null;
+        int drained = 0;
+
+        lock (queueLock)
         {
-            if (requestQueue.MaxLength > 0)
+            if (requestQueue.Full)
             {
-                FatTrace.Log(FatTraceLevel.Debug, $"BlockWriter: queue full, pushing sector {pushSectorId} synchronously.");
+                // Drain half the queue so sequential writes sort and coalesce into large contiguous transfers.
+                int toDrain = Math.Max(1, requestQueue.Count / 2);
+                overflowBatch = new BlockWriteRequest[toDrain];
+                drained = requestQueue.Drain(overflowBatch);
             }
 
-            WriteBlock(pushUser, pushSectorId, pushUserCookie);
+            requestQueue.Enqueue(user, sectorId, userCookie);
+        }
+
+        if (overflowBatch is not null && drained > 0)
+        {
+            if (FatTrace.IsEnabled(FatTraceLevel.Debug))
+            {
+                FatTrace.Log(
+                    FatTraceLevel.Debug,
+                    $"BlockWriter: queue full, flushing sorted batch of {drained} blocks synchronously.");
+            }
+
+            WriteBatch(overflowBatch, drained);
         }
 
         return true;
