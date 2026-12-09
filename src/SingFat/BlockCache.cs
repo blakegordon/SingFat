@@ -188,6 +188,8 @@ internal sealed class BlockCache : IBlockWriterUser
         }
     }
 
+    internal readonly record struct OccupiedBlockInfo(uint BlockId, ulong SectorId, bool IsDirty);
+
     internal BlockCacheStatistics GetStatistics() =>
         new(
             Interlocked.Read(ref hits),
@@ -195,6 +197,91 @@ internal sealed class BlockCache : IBlockWriterUser
             Interlocked.Read(ref misses),
             Interlocked.Read(ref evictions),
             Interlocked.Read(ref cacheLineBlocked));
+
+    [ExcludeFromMethodTrace]
+    internal BlockCacheSnapshot GetSnapshot(List<OccupiedBlockInfo>? occupiedBlocks = null)
+    {
+        int unused = 0;
+        int clean = 0;
+        int cleanBorrowed = 0;
+        int dirty = 0;
+        int dirtyBorrowed = 0;
+        int readPending = 0;
+        int writePending = 0;
+
+        ulong startSectorId = config.StartSectorId;
+        uint sectorsPerBlock = config.SectorsPerBlock;
+
+        for (int line = 0; line < cache.Length; line++)
+        {
+            BlockCacheNode[] cacheLine = cache[line];
+            Monitor.Enter(cacheLine);
+            try
+            {
+                for (int i = 0; i < cacheLine.Length; i++)
+                {
+                    NodeState state = cacheLine[i].State;
+                    switch (state)
+                    {
+                        case NodeState.Unused:
+                            unused++;
+                            continue;
+                        case NodeState.Clean:
+                            clean++;
+                            break;
+                        case NodeState.CleanBorrowed:
+                            cleanBorrowed++;
+                            break;
+                        case NodeState.Dirty:
+                            dirty++;
+                            break;
+                        case NodeState.DirtyBorrowed:
+                            dirtyBorrowed++;
+                            break;
+                        case NodeState.ReadPending:
+                            readPending++;
+                            break;
+                        case NodeState.WritePending:
+                            writePending++;
+                            break;
+                    }
+
+                    if (occupiedBlocks is not null)
+                    {
+                        ulong sectorId = cacheLine[i].SectorId;
+                        uint blockId = unchecked((uint)(sectorId - startSectorId)) / sectorsPerBlock;
+                        bool isDirty = state is NodeState.Dirty or NodeState.DirtyBorrowed or NodeState.WritePending;
+                        occupiedBlocks.Add(new OccupiedBlockInfo(blockId, sectorId, isDirty));
+                    }
+                }
+            }
+            finally
+            {
+                Monitor.Exit(cacheLine);
+            }
+        }
+
+        var stats = new BlockCacheStatistics(
+            Interlocked.Read(ref hits),
+            Interlocked.Read(ref nodeBlocked),
+            Interlocked.Read(ref misses),
+            Interlocked.Read(ref evictions),
+            Interlocked.Read(ref cacheLineBlocked));
+
+        return new BlockCacheSnapshot(
+            cacheName,
+            (int)cacheStride,
+            (int)cacheAssociativity,
+            (int)config.BytesPerBlock,
+            unused,
+            clean,
+            cleanBorrowed,
+            dirty,
+            dirtyBorrowed,
+            readPending,
+            writePending,
+            stats);
+    }
 
     internal ulong StartSectorId => config.StartSectorId;
 

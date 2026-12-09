@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using Fsp;
 
@@ -74,16 +75,11 @@ internal static class Program
         string targetPath = positionals[0];
         string mountPoint = positionals[1];
 
-        if (traceLevel != FatTraceLevel.None)
-        {
-            FatTrace.MinimumLevel = traceLevel;
-            FatTrace.Sink = static (level, message) =>
-                Console.Error.WriteLine($"[{level.ToString().ToUpperInvariant()}] {message}");
-        }
+        ApplyTraceLevel(traceLevel);
 
         try
         {
-            return MountAndServe(targetPath, mountPoint, readOnly, cacheMb, writeQueue, traceMethods, winfspDebug);
+            return MountAndServe(targetPath, mountPoint, readOnly, cacheMb, writeQueue, traceLevel, traceMethods, winfspDebug);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
@@ -104,6 +100,7 @@ internal static class Program
         bool readOnly,
         int cacheMb,
         int writeQueue,
+        FatTraceLevel traceLevel,
         bool traceMethods,
         bool winfspDebug)
     {
@@ -123,11 +120,7 @@ internal static class Program
             return 1;
         }
 
-        if (traceMethods)
-        {
-            FatMethodTrace.Sink = static (typeName, methodName) =>
-                Console.Error.WriteLine($"{typeName}.{methodName}");
-        }
+        ApplyMethodTracing(traceMethods);
 
         try
         {
@@ -156,7 +149,15 @@ internal static class Program
             Console.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
                 $"Mounted '{device.Name}' ({info.Version}, label '{FatVolume.VolumeLabel}', {modeLabel}) on {actualMount}"));
-            Console.WriteLine("Press Ctrl+C to unmount cleanly.");
+
+            if (Console.IsInputRedirected)
+            {
+                Console.WriteLine("Press Ctrl+C to unmount cleanly.");
+            }
+            else
+            {
+                PrintHotkeys();
+            }
 
             using var stopEvent = new ManualResetEventSlim(false);
             void OnCancel(object? sender, ConsoleCancelEventArgs e)
@@ -168,7 +169,14 @@ internal static class Program
             Console.CancelKeyPress += OnCancel;
             try
             {
-                stopEvent.Wait();
+                if (Console.IsInputRedirected)
+                {
+                    stopEvent.Wait();
+                }
+                else
+                {
+                    RunInteractiveLoop(stopEvent, readOnly, ref traceLevel, ref traceMethods);
+                }
             }
             finally
             {
@@ -184,6 +192,123 @@ internal static class Program
             FatVolume.Unmount();
         }
     }
+
+    private static void RunInteractiveLoop(
+        ManualResetEventSlim stopEvent,
+        bool readOnly,
+        ref FatTraceLevel traceLevel,
+        ref bool traceMethods)
+    {
+        while (!stopEvent.Wait(75))
+        {
+            while (Console.KeyAvailable && !stopEvent.IsSet)
+            {
+                ConsoleKeyInfo key = Console.ReadKey(intercept: true);
+                switch (key.Key)
+                {
+                    case ConsoleKey.C:
+                        DumpCacheSummary(detailed: false, traceMethods);
+                        break;
+                    case ConsoleKey.D:
+                        DumpCacheSummary(detailed: true, traceMethods);
+                        break;
+                    case ConsoleKey.F:
+                        FlushVolume(readOnly);
+                        break;
+                    case ConsoleKey.M:
+                        traceMethods = !traceMethods;
+                        ApplyMethodTracing(traceMethods);
+                        Console.WriteLine($"[Interactive] Method tracing: {(traceMethods ? "ON" : "OFF")}");
+                        break;
+                    case ConsoleKey.V:
+                        traceLevel = traceLevel switch
+                        {
+                            FatTraceLevel.None => FatTraceLevel.Info,
+                            FatTraceLevel.Info => FatTraceLevel.Debug,
+                            _ => FatTraceLevel.None,
+                        };
+                        ApplyTraceLevel(traceLevel);
+                        Console.WriteLine($"[Interactive] Trace level: {traceLevel}");
+                        break;
+                    case ConsoleKey.H:
+                        PrintHotkeys();
+                        break;
+                    case ConsoleKey.Q:
+                        stopEvent.Set();
+                        return;
+                    default:
+                        if (key.KeyChar == '?')
+                        {
+                            PrintHotkeys();
+                        }
+
+                        break;
+                }
+            }
+        }
+    }
+
+    private static void DumpCacheSummary(bool detailed, bool restoreMethodTrace)
+    {
+        if (restoreMethodTrace)
+        {
+            FatMethodTrace.Sink = null;
+        }
+
+        try
+        {
+            FatCacheSummary summary = FatVolume.GetCacheSummary(includeDetails: detailed);
+            Console.Write(CacheSummaryFormatter.Format(summary, detailed));
+        }
+        finally
+        {
+            if (restoreMethodTrace)
+            {
+                ApplyMethodTracing(enabled: true);
+            }
+        }
+    }
+
+    private static void FlushVolume(bool readOnly)
+    {
+        if (readOnly || FatVolume.IsReadOnly)
+        {
+            Console.WriteLine("[Interactive] Volume is mounted read-only; nothing to flush.");
+            return;
+        }
+
+        var sw = Stopwatch.StartNew();
+        FatVolume.Flush();
+        sw.Stop();
+
+        FatCacheSummary after = FatVolume.GetCacheSummary(includeDetails: false);
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"[Interactive] Flushed in {sw.ElapsedMilliseconds} ms (dirty slots: sector={after.SectorCache.TotalDirtySlots}, cluster={after.ClusterCache.TotalDirtySlots}, writeQueue={after.WriteQueueCount}/{after.WriteQueueCapacity})."));
+    }
+
+    private static void ApplyTraceLevel(FatTraceLevel traceLevel)
+    {
+        if (traceLevel == FatTraceLevel.None)
+        {
+            FatTrace.Sink = null;
+            FatTrace.MinimumLevel = FatTraceLevel.Debug;
+        }
+        else
+        {
+            FatTrace.MinimumLevel = traceLevel;
+            FatTrace.Sink = static (level, message) =>
+                Console.Error.WriteLine($"[{level.ToString().ToUpperInvariant()}] {message}");
+        }
+    }
+
+    private static void ApplyMethodTracing(bool enabled) =>
+        FatMethodTrace.Sink = enabled
+            ? static (typeName, methodName) => Console.Error.WriteLine($"{typeName}.{methodName}")
+            : null;
+
+    private static void PrintHotkeys() =>
+        Console.WriteLine("Hotkeys: [c] cache summary  [d] detailed cache contents  [f] flush  [m] toggle -m  [v] cycle -v/-vv  [h] help  [q/Ctrl+C] unmount");
 
     private static void PrintUsage()
     {

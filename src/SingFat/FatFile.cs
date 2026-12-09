@@ -33,6 +33,15 @@ public sealed class FatFile : FsObject
 
     public long Length => bytes;
 
+    [ExcludeFromMethodTrace]
+    internal void CopyClusterIds(List<int> destination)
+    {
+        lock (fileLock)
+        {
+            blockIndex.CopyTo(destination);
+        }
+    }
+
     public bool IsReadOnly => (attributes & DirectoryEntry.AttributeReadOnly) != 0;
 
     private static uint BytesPerCluster => FatVolume.BpbSummary.BytesPerCluster;

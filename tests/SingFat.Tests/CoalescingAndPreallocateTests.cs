@@ -266,6 +266,91 @@ public sealed class CoalescingAndPreallocateTests : IDisposable
             $"Expected ClusterCache suggested budget > 31500 K when non-cluster region is small, got {suggestedClusterKb} K ({clusterLog}).");
     }
 
+    [Fact]
+    public void CacheSummaryReportsOccupancyFileAttributionDirtyStateAndRuns()
+    {
+        using var device = new MemoryBlockDevice(70000, "summary.img");
+        Assert.Equal(
+            FatContractErrorCode.NoError,
+            FatFormatter.Format(device, "SUMTEST", new FatFormatSettings(FatFormatType.Fat32, 70000)));
+
+        Assert.Equal(
+            FatContractErrorCode.NoError,
+            FatVolume.Mount(device, new FatMountSettings(CacheMegabytes: 16, WriteQueueSize: 4096)));
+
+        FatFile? openFile = null;
+        try
+        {
+            // Write and close one file (lands in FileCache) and keep another file open.
+            FatResult<FatFile> closedCreated = FatVolume.CreateAndOpenFile("/notes.txt");
+            Assert.True(closedCreated.IsSuccess);
+            FatFile closedFile = closedCreated.Value!;
+            byte[] smallData = BuildPattern(12 * 1024);
+            Assert.True(closedFile.Write(smallData, 0, 0, smallData.Length).IsSuccess);
+            closedFile.Close();
+
+            FatResult<FatFile> openCreated = FatVolume.CreateAndOpenFile("/movie.bin");
+            Assert.True(openCreated.IsSuccess);
+            openFile = openCreated.Value!;
+            byte[] bigData = BuildPattern(256 * 1024);
+            Assert.Equal(FatFileError.NoError, openFile.Preallocate(bigData.Length));
+            Assert.True(openFile.Write(bigData, 0, 0, bigData.Length).IsSuccess);
+
+            // Quick summary should not emit method traces when excluded.
+            int traceCalls = 0;
+            FatMethodTrace.Sink = (_, _) => Interlocked.Increment(ref traceCalls);
+            FatCacheSummary quickBeforeFlush;
+            try
+            {
+                quickBeforeFlush = FatVolume.GetCacheSummary(includeDetails: false);
+            }
+            finally
+            {
+                FatMethodTrace.Sink = null;
+            }
+
+            Assert.Equal(0, traceCalls);
+            Assert.True(quickBeforeFlush.ClusterCache.OccupiedSlots >= 67);
+            Assert.True(quickBeforeFlush.ClusterCache.TotalDirtySlots > 0);
+            Assert.Equal(1, quickBeforeFlush.OpenObjectCount);
+            Assert.Equal(1, quickBeforeFlush.FileCacheCount);
+            Assert.Empty(quickBeforeFlush.CachedFiles);
+
+            FatCacheSummary detailedBeforeFlush = FatVolume.GetCacheSummary(includeDetails: true);
+            Assert.Contains(detailedBeforeFlush.SectorRegions, static r => string.Equals(r.Name, "FAT #1", StringComparison.Ordinal));
+            CachedFileSummary movieEntry = Assert.Single(
+                detailedBeforeFlush.CachedFiles,
+                static f => string.Equals(f.Path, "/movie.bin", StringComparison.OrdinalIgnoreCase));
+            Assert.True(movieEntry.IsOpen);
+            Assert.False(movieEntry.IsDirectory);
+            Assert.Equal(bigData.Length, movieEntry.FileSizeBytes);
+            Assert.Equal(movieEntry.TotalClusters, movieEntry.CachedClusters);
+            Assert.True(movieEntry.DirtyClusters > 0);
+
+            CachedFileSummary notesEntry = Assert.Single(
+                detailedBeforeFlush.CachedFiles,
+                static f => string.Equals(f.Path, "/notes.txt", StringComparison.OrdinalIgnoreCase));
+            Assert.False(notesEntry.IsOpen);
+            Assert.Equal(smallData.Length, notesEntry.FileSizeBytes);
+            Assert.Equal(notesEntry.TotalClusters, notesEntry.CachedClusters);
+            Assert.True(detailedBeforeFlush.TotalClusterRuns >= 1);
+            Assert.NotEmpty(detailedBeforeFlush.TopClusterRuns);
+
+            // After flush, dirty counts and write queue drop to zero while clusters remain warm in cache.
+            FatVolume.Flush();
+            FatCacheSummary detailedAfterFlush = FatVolume.GetCacheSummary(includeDetails: true);
+            Assert.Equal(0, detailedAfterFlush.SectorCache.TotalDirtySlots);
+            Assert.Equal(0, detailedAfterFlush.ClusterCache.TotalDirtySlots);
+            Assert.Equal(0, detailedAfterFlush.WriteQueueCount);
+            Assert.Equal(detailedBeforeFlush.ClusterCache.OccupiedSlots, detailedAfterFlush.ClusterCache.OccupiedSlots);
+        }
+        finally
+        {
+            openFile?.Close();
+            FatVolume.Unmount();
+        }
+    }
+
     private static long MeasureWriteOps(byte[] payload, int writeQueueSize)
     {
         using var device = new MemoryBlockDevice(70000, $"bench-q{writeQueueSize}");

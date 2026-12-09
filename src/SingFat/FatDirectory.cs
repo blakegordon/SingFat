@@ -1672,6 +1672,139 @@ public sealed class FatDirectory : FsObject
         }
     }
 
+    [ExcludeFromMethodTrace]
+    internal bool TryGetNameForDiagnostics(int shortEntryOffset, out string name)
+    {
+        lock (dirLock)
+        {
+            if (!entryBitmap.IsBitSet(shortEntryOffset))
+            {
+                name = string.Empty;
+                return false;
+            }
+
+            name = new string(LockedGetName(shortEntryOffset));
+            return true;
+        }
+    }
+
+    [ExcludeFromMethodTrace]
+    internal void CopyClusterIds(List<int> destination)
+    {
+        if (!UseClusterCache || blockIndex is null)
+        {
+            return;
+        }
+
+        lock (dirLock)
+        {
+            blockIndex.CopyTo(destination);
+        }
+    }
+
+    [ExcludeFromMethodTrace]
+    internal static int CountOpenObjects()
+    {
+        FatDirectory? root;
+        lock (RootLock)
+        {
+            root = rootDirectory;
+        }
+
+        if (root is null)
+        {
+            return 0;
+        }
+
+        int count = 0;
+        Stack<FatDirectory> pending = new();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            FatDirectory current = pending.Pop();
+            FsObject[] children;
+            lock (current.dirLock)
+            {
+                children = [.. current.openFsObjects.Values];
+            }
+
+            count += children.Length;
+            foreach (FsObject child in children)
+            {
+                if (child is FatDirectory childDir)
+                {
+                    pending.Push(childDir);
+                }
+            }
+        }
+
+        return count;
+    }
+
+    [ExcludeFromMethodTrace]
+    internal static void CollectKnownObjects(
+        HashSet<FsObject> openSet,
+        List<FsObject> allKnown)
+    {
+        HashSet<FsObject> seen = [with(ReferenceEqualityComparer.Instance)];
+
+        FatDirectory? root;
+        lock (RootLock)
+        {
+            root = rootDirectory;
+        }
+
+        if (root is not null)
+        {
+            if (seen.Add(root))
+            {
+                allKnown.Add(root);
+            }
+
+            Stack<FatDirectory> pending = new();
+            pending.Push(root);
+            while (pending.Count > 0)
+            {
+                FatDirectory current = pending.Pop();
+                FsObject[] children;
+                lock (current.dirLock)
+                {
+                    children = [.. current.openFsObjects.Values];
+                }
+
+                foreach (FsObject child in children)
+                {
+                    _ = openSet.Add(child);
+                    if (seen.Add(child))
+                    {
+                        allKnown.Add(child);
+                    }
+
+                    if (child is FatDirectory childDir)
+                    {
+                        pending.Push(childDir);
+                    }
+                }
+            }
+        }
+
+        foreach (FsObject cachedDir in FatVolume.DirectoryCache.Snapshot())
+        {
+            if (seen.Add(cachedDir))
+            {
+                allKnown.Add(cachedDir);
+            }
+        }
+
+        foreach (FsObject cachedFile in FatVolume.FileCache.Snapshot())
+        {
+            if (seen.Add(cachedFile))
+            {
+                allKnown.Add(cachedFile);
+            }
+        }
+    }
+
     private FatFileAttributes LockedGetAttributes(int shortEntryOffset)
     {
         int entriesPerBlock = DirectoryEntriesPerBlock;

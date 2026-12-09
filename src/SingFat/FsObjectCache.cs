@@ -97,6 +97,46 @@ internal sealed class FsObjectCache
         }
     }
 
+    internal int Capacity => (int)capacity;
+
+    [ExcludeFromMethodTrace]
+    internal int GetCount()
+    {
+        lock (cacheLock)
+        {
+            int count = 0;
+            FsoNode current = lruSentinel.LruNext;
+            while (current != lruSentinel)
+            {
+                count++;
+                current = current.LruNext;
+            }
+
+            return count;
+        }
+    }
+
+    [ExcludeFromMethodTrace]
+    internal List<FsObject> Snapshot()
+    {
+        lock (cacheLock)
+        {
+            List<FsObject> items = [];
+            FsoNode current = lruSentinel.LruNext;
+            while (current != lruSentinel)
+            {
+                if (current.FsObject is not null)
+                {
+                    items.Add(current.FsObject);
+                }
+
+                current = current.LruNext;
+            }
+
+            return items;
+        }
+    }
+
     private static uint ComputeHashChainCount(uint capacity)
     {
         const int Log2TypicalChainLength = 4;

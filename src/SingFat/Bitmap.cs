@@ -254,6 +254,10 @@ internal sealed class Bitmap
         return (value & mask) == mask;
     }
 
+    [ExcludeFromMethodTrace]
+    internal bool IsBitSet(int bitIndex) =>
+        bitIndex >= 0 && bitIndex < Length && (map[bitIndex / 8] & (0x80 >> (bitIndex & 0x7))) != 0;
+
     private int GetLeadingClearBytes(int startByte, int maxLength)
     {
         for (int i = 0; i < maxLength; i++)

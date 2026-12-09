@@ -73,6 +73,8 @@ mpv.exe "S:\480P_2000K_133252581.mp4"
 dotnet run --project src/SingFat.WinFsp -- demo.img S: --rw
 ```
 
+While `SingFat.WinFsp` is running in an interactive terminal, press single hotkeys to inspect or control the live mount: `c` (cache & I/O summary), `d` (detailed cache contents by region/file/cluster runs), `f` (flush dirty blocks), `m` (toggle `-m` method tracing live), `v` (cycle `-v`/`-vv` trace verbosity), `h` (help), or `q` / `Ctrl+C` (clean unmount).
+
 ## Porting Notes
 
 - Preserves Singularity's static `FatVolume` architecture and internal algorithms (`Bitmap`, `OpenHash`, `DHashtable`, `BlockIndex`, `BlockCache`, `BlockWriter`, `Bpb`, `FsInfo32`, `Fat12`, `Fat16`, `Fat32`, `FatFormatter`, `DirectoryEntry`, `LongDirectoryEntry`, `FatFile`, `FatDirectory`, `PathUtils`, `PathOpen`).

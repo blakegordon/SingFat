@@ -361,6 +361,19 @@ internal sealed class BlockWriter : IDisposable
         return true;
     }
 
+    internal int QueueCapacity => requestQueue.MaxLength;
+
+    internal int QueuedCount
+    {
+        get
+        {
+            lock (queueLock)
+            {
+                return requestQueue.Count;
+            }
+        }
+    }
+
     internal void WakeUp() => wakeEvent.Set();
 
     public void Dispose()

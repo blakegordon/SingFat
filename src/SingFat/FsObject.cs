@@ -9,6 +9,8 @@ public abstract class FsObject
 {
     private readonly FatDirectory? parent;
     private int refcnt;
+    private string? cachedName;
+    private string? cachedFullPath;
 
     internal FsObject(FatDirectory parent, int shortEntryOffset)
     {
@@ -35,11 +37,43 @@ public abstract class FsObject
 
     internal abstract int FirstCluster { get; }
 
-    public string Name => field ??= parent is not null ? new string(parent.GetName(ShortEntryOffset)) : "/";
+    public string Name => cachedName ??= parent is not null ? new string(parent.GetName(ShortEntryOffset)) : "/";
 
-    public string FullPathName => field ??= parent is not null
+    public string FullPathName => cachedFullPath ??= parent is not null
         ? parent.FullPathName == "/" ? parent.FullPathName + Name : $"{parent.FullPathName}/{Name}"
         : Name;
+
+    [ExcludeFromMethodTrace]
+    internal string GetDisplayPath()
+    {
+        if (parent is null)
+        {
+            return "/";
+        }
+
+        string? full = cachedFullPath;
+        if (full is not null)
+        {
+            return full;
+        }
+
+        string? name = cachedName;
+        if (name is null)
+        {
+            if (!parent.TryGetNameForDiagnostics(ShortEntryOffset, out string? resolved))
+            {
+                return $"<entry #{ShortEntryOffset}>";
+            }
+
+            name = resolved;
+            cachedName = name;
+        }
+
+        string parentPath = parent.GetDisplayPath();
+        full = parentPath == "/" ? parentPath + name : $"{parentPath}/{name}";
+        cachedFullPath = full;
+        return full;
+    }
 
     public FatFileAttributes GetAttributes() =>
         parent is null

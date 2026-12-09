@@ -108,6 +108,291 @@ public static class FatVolume
             theDisk.SectorsWritten);
     }
 
+    [ExcludeFromMethodTrace]
+    public static FatCacheSummary GetCacheSummary(bool includeDetails = false)
+    {
+        if (!IsMounted)
+        {
+            throw new InvalidOperationException("No FAT volume is mounted.");
+        }
+
+        BpbSummary bpb = BpbSummary;
+        Disk disk = theDisk!;
+        BlockWriter writer = theBlockWriter!;
+
+        List<BlockCache.OccupiedBlockInfo>? sectorBlocks = includeDetails ? [] : null;
+        List<BlockCache.OccupiedBlockInfo>? clusterBlocks = includeDetails ? [] : null;
+
+        BlockCacheSnapshot sectorSnapshot = NonClusterCache.GetSnapshot(sectorBlocks);
+        BlockCacheSnapshot clusterSnapshot = ClusterCache.GetSnapshot(clusterBlocks);
+
+        var stats = new FatVolumeStatistics(
+            sectorSnapshot.Statistics,
+            clusterSnapshot.Statistics,
+            disk.ReadOperations,
+            disk.WriteOperations,
+            disk.SectorsRead,
+            disk.SectorsWritten);
+
+        int dirCacheCount = DirectoryCache.GetCount();
+        int fileCacheCount = FileCache.GetCount();
+        int writeQueueCount = writer.QueuedCount;
+        long totalSpace = (long)bpb.ClusterCount * bpb.BytesPerCluster;
+        long freeSpace = Math.Max(0, Fat.FreeClusters) * bpb.BytesPerCluster;
+
+        if (!includeDetails)
+        {
+            return new FatCacheSummary(
+                diskName ?? string.Empty,
+                bpb.Version,
+                IsReadOnly,
+                totalSpace,
+                freeSpace,
+                sectorSnapshot,
+                clusterSnapshot,
+                stats,
+                writeQueueCount,
+                writer.QueueCapacity,
+                dirCacheCount,
+                DirectoryCache.Capacity,
+                fileCacheCount,
+                FileCache.Capacity,
+                FatDirectory.CountOpenObjects(),
+                [],
+                [],
+                [],
+                0,
+                0);
+        }
+
+        List<CachedRegionSummary> sectorRegions = BuildSectorRegions(sectorBlocks!, bpb);
+        List<CachedBlockRun> topRuns = BuildTopClusterRuns(clusterBlocks!, bpb.BytesPerCluster, 15, out int totalRuns);
+        List<CachedFileSummary> cachedFiles = BuildCachedFiles(
+            clusterBlocks!,
+            bpb.BytesPerCluster,
+            out int openObjectCount,
+            out int unmappedClusters);
+
+        return new FatCacheSummary(
+            diskName ?? string.Empty,
+            bpb.Version,
+            IsReadOnly,
+            totalSpace,
+            freeSpace,
+            sectorSnapshot,
+            clusterSnapshot,
+            stats,
+            writeQueueCount,
+            writer.QueueCapacity,
+            dirCacheCount,
+            DirectoryCache.Capacity,
+            fileCacheCount,
+            FileCache.Capacity,
+            openObjectCount,
+            sectorRegions,
+            cachedFiles,
+            topRuns,
+            totalRuns,
+            unmappedClusters);
+    }
+
+    [ExcludeFromMethodTrace]
+    private static List<CachedRegionSummary> BuildSectorRegions(
+        List<BlockCache.OccupiedBlockInfo> sectorBlocks,
+        BpbSummary bpb)
+    {
+        Dictionary<string, (int Count, int Dirty)> counts = [with(StringComparer.Ordinal)];
+        ulong fatStart = bpb.FirstFatSector;
+        ulong fatTotalSectors = bpb.NumberOfFats * (ulong)bpb.SectorsPerFat;
+        ulong fatEnd = fatStart + fatTotalSectors;
+
+        foreach (BlockCache.OccupiedBlockInfo block in sectorBlocks)
+        {
+            string regionName;
+            if (block.SectorId < fatStart)
+            {
+                regionName = "Boot / Reserved";
+            }
+            else if (block.SectorId < fatEnd && bpb.SectorsPerFat > 0)
+            {
+                int fatIndex = (int)((block.SectorId - fatStart) / bpb.SectorsPerFat);
+                regionName = $"FAT #{fatIndex + 1}";
+            }
+            else
+            {
+                regionName = "Root Directory";
+            }
+
+            (int count, int dirty) = counts.TryGetValue(regionName, out (int Count, int Dirty) existing)
+                ? existing
+                : (0, 0);
+            counts[regionName] = (count + 1, dirty + (block.IsDirty ? 1 : 0));
+        }
+
+        List<CachedRegionSummary> result = [];
+        foreach ((string name, (int count, int dirty)) in counts)
+        {
+            result.Add(new CachedRegionSummary(
+                name,
+                count,
+                dirty,
+                count * bpb.BytesPerSector,
+                dirty * bpb.BytesPerSector));
+        }
+
+        result.Sort(static (a, b) =>
+        {
+            int cmp = b.CachedBlocks.CompareTo(a.CachedBlocks);
+            return cmp != 0 ? cmp : StringComparer.Ordinal.Compare(a.Name, b.Name);
+        });
+
+        return result;
+    }
+
+    [ExcludeFromMethodTrace]
+    private static List<CachedBlockRun> BuildTopClusterRuns(
+        List<BlockCache.OccupiedBlockInfo> clusterBlocks,
+        uint bytesPerCluster,
+        int maxRuns,
+        out int totalRuns)
+    {
+        if (clusterBlocks.Count == 0)
+        {
+            totalRuns = 0;
+            return [];
+        }
+
+        clusterBlocks.Sort(static (a, b) => a.BlockId.CompareTo(b.BlockId));
+
+        List<CachedBlockRun> runs = [];
+        uint startBlock = clusterBlocks[0].BlockId;
+        ulong startSector = clusterBlocks[0].SectorId;
+        uint prevBlock = startBlock;
+        int count = 1;
+        int dirty = clusterBlocks[0].IsDirty ? 1 : 0;
+
+        for (int i = 1; i < clusterBlocks.Count; i++)
+        {
+            BlockCache.OccupiedBlockInfo current = clusterBlocks[i];
+            if (current.BlockId == prevBlock + 1)
+            {
+                prevBlock = current.BlockId;
+                count++;
+                if (current.IsDirty)
+                {
+                    dirty++;
+                }
+            }
+            else
+            {
+                runs.Add(new CachedBlockRun(startBlock, startSector, count, dirty, count * bytesPerCluster));
+                startBlock = current.BlockId;
+                startSector = current.SectorId;
+                prevBlock = startBlock;
+                count = 1;
+                dirty = current.IsDirty ? 1 : 0;
+            }
+        }
+
+        runs.Add(new CachedBlockRun(startBlock, startSector, count, dirty, count * bytesPerCluster));
+        totalRuns = runs.Count;
+
+        runs.Sort(static (a, b) =>
+        {
+            int cmp = b.BlockCount.CompareTo(a.BlockCount);
+            return cmp != 0 ? cmp : a.StartBlockId.CompareTo(b.StartBlockId);
+        });
+
+        return runs.Count <= maxRuns ? runs : runs.GetRange(0, maxRuns);
+    }
+
+    [ExcludeFromMethodTrace]
+    private static List<CachedFileSummary> BuildCachedFiles(
+        List<BlockCache.OccupiedBlockInfo> clusterBlocks,
+        uint bytesPerCluster,
+        out int openObjectCount,
+        out int unmappedClusters)
+    {
+        Dictionary<uint, bool> clusterMap = [];
+        foreach (BlockCache.OccupiedBlockInfo block in clusterBlocks)
+        {
+            clusterMap[block.BlockId] = block.IsDirty;
+        }
+
+        HashSet<FsObject> openSet = [with(ReferenceEqualityComparer.Instance)];
+        List<FsObject> allKnown = [];
+        FatDirectory.CollectKnownObjects(openSet, allKnown);
+        openObjectCount = openSet.Count;
+
+        HashSet<uint> attributed = [];
+        List<CachedFileSummary> summaries = [];
+        List<int> clusterIds = [];
+
+        foreach (FsObject obj in allKnown)
+        {
+            clusterIds.Clear();
+            bool isDir;
+            long fileSize;
+
+            if (obj is FatFile file)
+            {
+                isDir = false;
+                file.CopyClusterIds(clusterIds);
+                fileSize = file.Length;
+            }
+            else if (obj is FatDirectory dir)
+            {
+                isDir = true;
+                dir.CopyClusterIds(clusterIds);
+                fileSize = clusterIds.Count * bytesPerCluster;
+            }
+            else
+            {
+                continue;
+            }
+
+            int cachedCount = 0;
+            int dirtyCount = 0;
+            foreach (int clusterId in clusterIds)
+            {
+                if (clusterId >= 0 && clusterMap.TryGetValue((uint)clusterId, out bool isDirty))
+                {
+                    cachedCount++;
+                    if (isDirty)
+                    {
+                        dirtyCount++;
+                    }
+
+                    _ = attributed.Add((uint)clusterId);
+                }
+            }
+
+            if (cachedCount > 0)
+            {
+                summaries.Add(new CachedFileSummary(
+                    obj.GetDisplayPath(),
+                    isDir,
+                    openSet.Contains(obj),
+                    cachedCount,
+                    dirtyCount,
+                    clusterIds.Count,
+                    fileSize,
+                    cachedCount * bytesPerCluster,
+                    dirtyCount * bytesPerCluster));
+            }
+        }
+
+        unmappedClusters = Math.Max(0, clusterMap.Count - attributed.Count);
+
+        summaries.Sort(static (a, b) =>
+        {
+            int cmp = b.CachedBytes.CompareTo(a.CachedBytes);
+            return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.Path, b.Path);
+        });
+
+        return summaries;
+    }
+
     private static BpbSummary? CreateBpbSummary(string name, ReadOnlySpan<byte> sector0)
     {
         try

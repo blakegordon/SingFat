@@ -63,6 +63,70 @@ internal sealed class BlockIndex
 
     internal int MaxCount { get; }
 
+    [ExcludeFromMethodTrace]
+    internal void CopyTo(List<int> destination)
+    {
+        int directCount = Math.Min(Count, DirectBlock.MaxItems);
+        for (int i = 0; i < directCount; i++)
+        {
+            destination.Add(direct[i]);
+        }
+
+        if (Count <= DirectBlock.MaxItems)
+        {
+            return;
+        }
+
+        int remaining = Count - DirectBlock.MaxItems;
+        for (int depth = 0; depth < MaxIndirects && remaining > 0; depth++)
+        {
+            IndirectBlock? idb = indirects[depth];
+            if (idb is null)
+            {
+                break;
+            }
+
+            CopyIndirectTo(depth, idb, ref remaining, destination);
+        }
+    }
+
+    [ExcludeFromMethodTrace]
+    private static void CopyIndirectTo(int depth, IndirectBlock idb, ref int remaining, List<int> destination)
+    {
+        if (depth == 0)
+        {
+            for (int i = 0; i < IndirectBlock.MaxItems && remaining > 0; i++)
+            {
+                var db = (DirectBlock?)idb[i];
+                if (db is null)
+                {
+                    break;
+                }
+
+                int take = Math.Min(remaining, DirectBlock.MaxItems);
+                for (int j = 0; j < take; j++)
+                {
+                    destination.Add(db[j]);
+                }
+
+                remaining -= take;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < IndirectBlock.MaxItems && remaining > 0; i++)
+            {
+                var child = (IndirectBlock?)idb[i];
+                if (child is null)
+                {
+                    break;
+                }
+
+                CopyIndirectTo(depth - 1, child, ref remaining, destination);
+            }
+        }
+    }
+
     private static int DirectOffset(int value) => value & ((1 << DirectBlock.Shift) - 1);
 
     private static int IndirectOffset(int maxDepth, int depth, int value)
