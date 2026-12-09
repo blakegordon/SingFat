@@ -1,8 +1,8 @@
 # SingFat
 
-A learning-oriented .NET 11 / C# 15 port of Microsoft Research's Singularity RDK 2.0 **FAT12 / FAT16 / FAT32** filesystem service (`Services/Fat/Fs` and `Services/Fat/Contracts`).
+A learning-oriented .NET 11 / C# 15 port of Microsoft Research's [Singularity RDK 2.0](https://github.com/TeddyAlbina/Singularity-RDK) **FAT12 / FAT16 / FAT32** filesystem service ([`Services/Fat/Fs`](https://github.com/TeddyAlbina/Singularity-RDK/tree/master/base/Services/Fat/Fs) and [`Services/Fat/Contracts`](https://github.com/TeddyAlbina/Singularity-RDK/tree/master/base/Services/Fat/Contracts)).
 
-It began as a minimal, structure-preserving port: every `.sg` class still has a C# counterpart with the same name and algorithm. It has since grown raw USB volume support, write coalescing, I/O failure recovery, diagnostics, and a WinFsp drive-letter host.
+It began as a minimal, structure-preserving port: every `.sg` class still has a C# counterpart with the same name and algorithm (and every ported `.cs` file links directly to its original `.sg` source in its header). It has since grown raw USB volume support, write coalescing, I/O failure recovery, diagnostics, and a WinFsp drive-letter host.
 
 **Start with [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).** It has the layer diagram, the cache slot state machine, the lock order, and tables of every **original Singularity bug fixed by the port** and every **port extension**. In code, these are marked with `// Original bug (...)` and `// Port extension` / `// Port addition` / `// Port optimization` comments (`git grep "Original bug"`).
 
@@ -11,7 +11,7 @@ It began as a minimal, structure-preserving port: every `.sg` class still has a 
 - `src/SingFat`: Core FAT12/FAT16/FAT32 engine, formatter, LRU set-associative block cache, async/sync block writer, bitmap allocator, multi-level `BlockIndex`, open-addressing directory hash table, VFAT long-filename support, and pluggable `IBlockDevice` (`MemoryBlockDevice`, `FileBlockDevice`, and `WindowsVolumeBlockDevice` for raw USB/removable volumes).
 - `src/SingFat.Cli`: Command-line utility for creating, formatting, inspecting, and manipulating FAT12/16/32 `.img` disk images.
 - `src/SingFat.WinFsp`: Windows user-mode filesystem host (powered by [WinFsp](https://winfsp.dev/)) that mounts any `SingFat` `.img` or removable USB drive as a live Windows drive letter (`S:\`) for File Explorer, PowerShell, `mpv`, and any other Windows app.
-- `tests/SingFat.Tests`: xUnit test suite porting Singularity's `BitmapTest`, `BlockIndex` tests, `PathUtils` self-tests, and `ComponentTest` scenarios alongside FAT12/FAT16/FAT32 persistence tests.
+- `tests/SingFat.Tests`: xUnit test suite porting Singularity's [`Bitmap.sg`](https://github.com/TeddyAlbina/Singularity-RDK/blob/master/base/Services/Fat/Fs/Bitmap.sg), [`BlockIndex.sg`](https://github.com/TeddyAlbina/Singularity-RDK/blob/master/base/Services/Fat/Fs/BlockIndex.sg), [`PathUtils.sg`](https://github.com/TeddyAlbina/Singularity-RDK/blob/master/base/Services/Fat/Fs/PathUtils.sg), and [`ComponentTest.sg`](https://github.com/TeddyAlbina/Singularity-RDK/blob/master/base/Services/Fat/Fs/ComponentTest.sg) scenarios alongside FAT12/FAT16/FAT32 persistence and I/O recovery tests.
 - `tools/SingFat.MethodTracer`: Build-time `Mono.Cecil` IL weaver wired into `SingFat.csproj` (`AfterTargets="CoreCompile"`) to emit zero-clutter `FatMethodTrace` entry hooks with no runtime dependency on `Mono.Cecil`.
 
 ## Quick Start
@@ -71,7 +71,7 @@ With [WinFsp](https://winfsp.dev/) installed (`winget install --id WinFsp.WinFsp
 dotnet run --project src/SingFat.WinFsp -- -v D: S:
 
 # In another terminal, play videos directly from SingFat in mpv or browse S:\ in Explorer!
-mpv.exe "S:\480P_2000K_133252581.mp4"
+mpv.exe "S:\sample.mp4"
 
 # Mount an .img file read-write as S:
 dotnet run --project src/SingFat.WinFsp -- demo.img S: --rw
@@ -81,10 +81,10 @@ While `SingFat.WinFsp` is running in an interactive terminal, press single hotke
 
 ## Porting Notes
 
-- Preserves Singularity's static `FatVolume` architecture and internal algorithms (`Bitmap`, `OpenHash`, `DHashtable`, `BlockIndex`, `BlockCache`, `BlockWriter`, `Bpb`, `FsInfo32`, `Fat12`, `Fat16`, `Fat32`, `FatFormatter`, `DirectoryEntry`, `LongDirectoryEntry`, `FatFile`, `FatDirectory`, `PathUtils`, `PathOpen`).
-- Replaces Singularity's `DiskDeviceContract` IPC seam in `Disk.sg` with `IBlockDevice`, and Sing#'s `ExHeap`/`[Claims]` linear types and `ref` overlays with standard .NET `byte[]`/`char[]`, `MemoryMarshal`, and `BinaryPrimitives`.
-- Built with `net11.0`, nullable reference types, `EnforceCodeStyleInBuild`, `AnalysisModeDesign=All`, `AnalysisModeMaintainability=All`, and the `.editorconfig` rules from `Template` at **zero warnings**.
-- See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full list of original bugs fixed, port extensions, and Sing# → .NET construct mappings.
+- Preserves Singularity's static [`FatVolume.sg`](https://github.com/TeddyAlbina/Singularity-RDK/blob/master/base/Services/Fat/Fs/FatVolume.sg) architecture and internal algorithms (`Bitmap`, `OpenHash`, `DHashtable`, `BlockIndex`, `BlockCache`, `BlockWriter`, `Bpb`, `FsInfo32`, `Fat12`, `Fat16`, `Fat32`, `FatFormatter`, `DirectoryEntry`, `LongDirectoryEntry`, `FatFile`, `FatDirectory`, `PathUtils`, `PathOpen`).
+- Replaces Singularity's `DiskDeviceContract` IPC seam in [`Disk.sg`](https://github.com/TeddyAlbina/Singularity-RDK/blob/master/base/Services/Fat/Fs/Disk.sg) with `IBlockDevice`, and Sing#'s `ExHeap`/`[Claims]` linear types and `ref` overlays with standard .NET `byte[]`/`char[]`, `MemoryMarshal`, and `BinaryPrimitives`.
+- Built with `net11.0`, nullable reference types, `EnforceCodeStyleInBuild`, `AnalysisModeDesign=All`, `AnalysisModeMaintainability=All`, and strict `.editorconfig` code-style rules at **zero warnings**.
+- See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full list of original bugs fixed, port extensions, and Sing# → .NET construct mappings (with direct deep-links to the original `.sg` code in [TeddyAlbina/Singularity-RDK](https://github.com/TeddyAlbina/Singularity-RDK)).
 
 ## Known Limitations
 
@@ -92,3 +92,8 @@ While `SingFat.WinFsp` is running in an interactive terminal, press single hotke
 - WinFsp host: no rename/move, timestamps and attributes can't be set, and callbacks are serialized (`Synchronized = true`).
 - Reads issue one disk I/O per cluster with no read-ahead (cold sequential reads from a USB 2.0 stick run at ~6 MB/s).
 - The method tracer is woven into Release builds too, which adds a small cost to every method even when tracing is off.
+
+## License & Attribution
+
+- **SingFat** is a derivative work of Microsoft Research's [Singularity RDK 2.0](https://github.com/TeddyAlbina/Singularity-RDK) (`Copyright (c) Microsoft Corporation. All rights reserved.`) and is distributed under the **Microsoft Research License Agreement (MSR-LA — Non-Commercial Academic Use Only)**; see [LICENSE](LICENSE).
+- **SingFat.WinFsp** uses **WinFsp - Windows File System Proxy**, Copyright (C) Bill Zissimopoulos ([github.com/winfsp/winfsp](https://github.com/winfsp/winfsp)). WinFsp is licensed separately under GPLv3 (with a FLOSS exception) and commercial licensing options; WinFsp binaries are not redistributed in this repository.

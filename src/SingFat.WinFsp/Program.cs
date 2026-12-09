@@ -150,6 +150,7 @@ internal static class Program
             Console.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
                 $"Mounted '{device.Name}' ({info.Version}, label '{FatVolume.VolumeLabel}', {modeLabel}) on {actualMount}"));
+            Console.WriteLine("Powered by WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos (https://github.com/winfsp/winfsp)");
 
             if (Console.IsInputRedirected)
             {
@@ -332,6 +333,7 @@ internal static class Program
     private static void PrintUsage()
     {
         Console.WriteLine("SingFat.WinFsp - Mount a SingFat volume (.img or USB drive) as a real Windows drive via WinFsp");
+        Console.WriteLine("Uses WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos (https://github.com/winfsp/winfsp)");
         Console.WriteLine();
         Console.WriteLine("Usage:");
         Console.WriteLine("  SingFat.WinFsp <target> <mountpoint> [options]");
