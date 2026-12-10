@@ -16,6 +16,13 @@
     <AnalysisModeSecurity>Recommended</AnalysisModeSecurity>
     <AnalysisModeUsage>Recommended</AnalysisModeUsage>
     <AnalysisModePerformance>Recommended</AnalysisModePerformance>
+
+    <!--
+      CS1668: the C# compiler warns about nonexistent directories in the machine's LIB environment variable
+      (common with Visual Studio developer prompts whose MSVC toolset folders were updated or removed).
+      It is an environment problem, not a code problem, and nothing here uses LIB.
+    -->
+    <NoWarn>$(NoWarn);CS1668</NoWarn>
   </PropertyGroup>
 
 </Project>
