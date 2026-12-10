@@ -8,8 +8,9 @@
 // -----------------------------------------------------------------------------
 
 using System.Diagnostics;
+using SingFat.Diagnostics;
 
-namespace SingFat;
+namespace SingFat.Files;
 
 /// <summary>
 /// Port of Singularity's LRU + hash-chained cache for recently closed FsObjects.

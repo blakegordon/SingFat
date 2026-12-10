@@ -8,8 +8,9 @@
 // -----------------------------------------------------------------------------
 
 using System.Diagnostics;
+using SingFat.Diagnostics;
 
-namespace SingFat;
+namespace SingFat.Files;
 
 internal sealed class FileCache(uint capacity)
 {

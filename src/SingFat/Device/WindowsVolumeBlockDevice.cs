@@ -5,8 +5,10 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+using SingFat.Diagnostics;
+using SingFat.OnDisk;
 
-namespace SingFat;
+namespace SingFat.Device;
 
 /// <summary>
 /// Windows raw-volume <see cref="IBlockDevice"/> targeting a drive-letter partition (such as <c>\\.\E:</c>)

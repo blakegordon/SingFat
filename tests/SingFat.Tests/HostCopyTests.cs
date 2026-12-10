@@ -1,5 +1,9 @@
 using System.Text;
 using SingFat.Cli;
+using SingFat.Device;
+using SingFat.Directories;
+using SingFat.Files;
+using SingFat.Volume;
 
 namespace SingFat.Tests;
 

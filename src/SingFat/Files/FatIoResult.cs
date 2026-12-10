@@ -1,4 +1,4 @@
-namespace SingFat;
+namespace SingFat.Files;
 
 public readonly record struct FatIoResult(FatFileError Error, int BytesTransferred)
 {

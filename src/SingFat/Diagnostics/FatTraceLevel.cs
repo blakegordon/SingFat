@@ -1,4 +1,4 @@
-namespace SingFat;
+namespace SingFat.Diagnostics;
 
 public enum FatTraceLevel
 {

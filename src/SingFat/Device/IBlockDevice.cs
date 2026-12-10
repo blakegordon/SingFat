@@ -1,4 +1,4 @@
-namespace SingFat;
+namespace SingFat.Device;
 
 /// <summary>
 /// Port extension: replaces Singularity's <c>DiskDeviceContract</c> channel (the IPC seam used by <c>Disk.sg</c>

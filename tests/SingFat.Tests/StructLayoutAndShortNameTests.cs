@@ -1,4 +1,6 @@
 using System.Runtime.CompilerServices;
+using SingFat.Directories;
+using SingFat.OnDisk;
 
 namespace SingFat.Tests;
 

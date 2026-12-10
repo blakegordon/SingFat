@@ -8,8 +8,12 @@
 // -----------------------------------------------------------------------------
 
 using System.Diagnostics;
+using SingFat.Allocation;
+using SingFat.Diagnostics;
+using SingFat.Directories;
+using SingFat.Volume;
 
-namespace SingFat;
+namespace SingFat.Files;
 
 /// <summary>
 /// Port of Singularity's FAT File implementation (<c>File.sg</c>).

@@ -8,6 +8,10 @@
 // -----------------------------------------------------------------------------
 
 using System.Globalization;
+using SingFat.Device;
+using SingFat.Directories;
+using SingFat.Files;
+using SingFat.Volume;
 
 namespace SingFat.Tests;
 

@@ -7,9 +7,9 @@ namespace SingFat.MethodTracer;
 
 internal static class Program
 {
-    private const string TraceTypeFullName = "SingFat.FatMethodTrace";
-    private const string ExcludeAttributeFullName = "SingFat.ExcludeFromMethodTraceAttribute";
-    private const string InstrumentedAttributeFullName = "SingFat.MethodTraceInstrumentedAttribute";
+    private const string TraceTypeFullName = "SingFat.Diagnostics.FatMethodTrace";
+    private const string ExcludeAttributeFullName = "SingFat.Diagnostics.ExcludeFromMethodTraceAttribute";
+    private const string InstrumentedAttributeFullName = "SingFat.Diagnostics.MethodTraceInstrumentedAttribute";
     private const string CompilerGeneratedAttributeFullName = "System.Runtime.CompilerServices.CompilerGeneratedAttribute";
 
     public static int Main(string[] args)

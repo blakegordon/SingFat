@@ -10,8 +10,12 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using SingFat.Device;
+using SingFat.Diagnostics;
+using SingFat.Directories;
+using SingFat.OnDisk;
 
-namespace SingFat;
+namespace SingFat.Volume;
 
 /// <summary>
 /// Port of Singularity's FAT12 / FAT16 / FAT32 formatter (<c>Format.sg</c>).

@@ -1,4 +1,4 @@
-namespace SingFat;
+namespace SingFat.Diagnostics;
 
 /// <summary>
 /// Method-entry tracing hook invoked by build-time IL instrumentation.

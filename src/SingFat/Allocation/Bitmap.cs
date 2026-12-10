@@ -8,8 +8,9 @@
 // -----------------------------------------------------------------------------
 
 using System.Diagnostics;
+using SingFat.Diagnostics;
 
-namespace SingFat;
+namespace SingFat.Allocation;
 
 /// <summary>
 /// Port of Singularity's Bitmap allocator with logarithmic summary tree.

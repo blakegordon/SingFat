@@ -8,8 +8,10 @@
 // -----------------------------------------------------------------------------
 
 using System.Diagnostics;
+using SingFat.Files;
+using SingFat.Volume;
 
-namespace SingFat;
+namespace SingFat.Directories;
 
 /// <summary>
 /// Port of Singularity's recursive path traversal helper (<c>PathOpen.sg</c>).

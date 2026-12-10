@@ -7,7 +7,7 @@
 // Academic Use Only); see LICENSE in the repository root for details.
 // -----------------------------------------------------------------------------
 
-namespace SingFat;
+namespace SingFat.Device;
 
 [Flags]
 public enum DiskAttributes

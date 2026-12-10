@@ -8,8 +8,9 @@
 // -----------------------------------------------------------------------------
 
 using System.Diagnostics;
+using SingFat.Diagnostics;
 
-namespace SingFat;
+namespace SingFat.Device;
 
 /// <summary>
 /// Port of Singularity's Disk wrapper, backed by an <see cref="IBlockDevice"/>.

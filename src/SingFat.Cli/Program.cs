@@ -2,6 +2,12 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.Versioning;
 using System.Text;
+using SingFat.Device;
+using SingFat.Diagnostics;
+using SingFat.Directories;
+using SingFat.Files;
+using SingFat.OnDisk;
+using SingFat.Volume;
 
 namespace SingFat.Cli;
 

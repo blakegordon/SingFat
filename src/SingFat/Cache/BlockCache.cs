@@ -8,8 +8,11 @@
 // -----------------------------------------------------------------------------
 
 using System.Diagnostics;
+using SingFat.Device;
+using SingFat.Diagnostics;
+using SingFat.Volume;
 
-namespace SingFat;
+namespace SingFat.Cache;
 
 internal enum NodeState
 {

@@ -9,8 +9,9 @@
 
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using SingFat.OnDisk;
 
-namespace SingFat;
+namespace SingFat.Directories;
 
 /// <summary>
 /// Port of Singularity's 32-byte FAT Long File Name (LFN) directory entry structure.

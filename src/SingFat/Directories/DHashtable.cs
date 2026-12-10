@@ -9,7 +9,7 @@
 
 using System.Diagnostics;
 
-namespace SingFat;
+namespace SingFat.Directories;
 
 /// <summary>
 /// Port of Singularity's DHashtable mapping directory filename hashes to (offset, length) pairs.

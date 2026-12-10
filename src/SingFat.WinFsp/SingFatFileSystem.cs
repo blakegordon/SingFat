@@ -3,6 +3,9 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using Fsp;
+using SingFat.Directories;
+using SingFat.Files;
+using SingFat.Volume;
 using FspFileInfo = Fsp.Interop.FileInfo;
 using FspVolumeInfo = Fsp.Interop.VolumeInfo;
 

@@ -1,4 +1,8 @@
 using System.Collections.Concurrent;
+using SingFat.Device;
+using SingFat.Diagnostics;
+using SingFat.Files;
+using SingFat.Volume;
 
 namespace SingFat.Tests;
 

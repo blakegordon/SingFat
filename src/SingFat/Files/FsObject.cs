@@ -8,8 +8,11 @@
 // -----------------------------------------------------------------------------
 
 using System.Diagnostics;
+using SingFat.Diagnostics;
+using SingFat.Directories;
+using SingFat.Volume;
 
-namespace SingFat;
+namespace SingFat.Files;
 
 /// <summary>
 /// Port of Singularity's reference-counted FsObject base class for files and directories.

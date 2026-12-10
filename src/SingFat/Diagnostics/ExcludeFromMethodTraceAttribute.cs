@@ -1,4 +1,4 @@
-namespace SingFat;
+namespace SingFat.Diagnostics;
 
 [AttributeUsage(
     AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Method | AttributeTargets.Constructor,

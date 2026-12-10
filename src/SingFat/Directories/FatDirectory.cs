@@ -10,8 +10,14 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using SingFat.Allocation;
+using SingFat.Cache;
+using SingFat.Diagnostics;
+using SingFat.Files;
+using SingFat.OnDisk;
+using SingFat.Volume;
 
-namespace SingFat;
+namespace SingFat.Directories;
 
 /// <summary>
 /// Port of Singularity's FAT Directory implementation (<c>Directory.sg</c>).

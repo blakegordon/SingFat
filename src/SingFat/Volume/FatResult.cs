@@ -1,4 +1,4 @@
-namespace SingFat;
+namespace SingFat.Volume;
 
 public readonly record struct FatResult<T>(FatErrorCode Error, T? Value)
 {

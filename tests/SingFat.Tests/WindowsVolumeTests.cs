@@ -1,4 +1,5 @@
 using System.Runtime.Versioning;
+using SingFat.Device;
 
 namespace SingFat.Tests;
 

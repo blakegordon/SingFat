@@ -10,8 +10,13 @@
 using System.Buffers;
 using System.Diagnostics;
 using System.Security.Cryptography;
+using SingFat.Allocation;
+using SingFat.Device;
+using SingFat.Diagnostics;
+using SingFat.OnDisk;
+using SingFat.Volume;
 
-namespace SingFat;
+namespace SingFat.Cache;
 
 internal interface IBlockWriterUser
 {

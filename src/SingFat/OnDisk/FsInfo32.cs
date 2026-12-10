@@ -9,7 +9,7 @@
 
 using System.Runtime.InteropServices;
 
-namespace SingFat;
+namespace SingFat.OnDisk;
 
 /// <summary>
 /// Port of Singularity's FAT32 FsInfo sector structure.

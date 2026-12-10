@@ -1,6 +1,11 @@
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
+using SingFat.Device;
+using SingFat.Directories;
+using SingFat.Files;
+using SingFat.OnDisk;
+using SingFat.Volume;
 
 namespace SingFat.Tests;
 

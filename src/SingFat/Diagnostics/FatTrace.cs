@@ -1,4 +1,4 @@
-namespace SingFat;
+namespace SingFat.Diagnostics;
 
 /// <summary>
 /// Pluggable diagnostic trace sink replacing Singularity's <c>DebugStub.Print</c> and <c>Tracing.Log</c>.

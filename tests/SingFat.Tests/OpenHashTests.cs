@@ -1,3 +1,6 @@
+
+using SingFat.Directories;
+
 namespace SingFat.Tests;
 
 public sealed class OpenHashTests

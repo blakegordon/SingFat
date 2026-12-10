@@ -1,4 +1,7 @@
-namespace SingFat;
+
+using SingFat.OnDisk;
+
+namespace SingFat.Volume;
 
 public readonly record struct FatVolumeInfo(
     string DiskName,

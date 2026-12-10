@@ -1,4 +1,4 @@
-namespace SingFat;
+namespace SingFat.Cache;
 
 public readonly record struct BlockCacheStatistics(
     long Hits,

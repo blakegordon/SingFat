@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using SingFat.Directories;
+using SingFat.Files;
+using SingFat.Volume;
 
 namespace SingFat.Cli;
 

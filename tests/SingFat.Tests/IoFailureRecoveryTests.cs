@@ -1,3 +1,8 @@
+
+using SingFat.Device;
+using SingFat.Files;
+using SingFat.Volume;
+
 namespace SingFat.Tests;
 
 public sealed class IoFailureRecoveryTests : IDisposable

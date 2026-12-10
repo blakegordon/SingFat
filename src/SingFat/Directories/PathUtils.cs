@@ -9,7 +9,7 @@
 
 using System.Diagnostics;
 
-namespace SingFat;
+namespace SingFat.Directories;
 
 /// <summary>
 /// Port of Singularity's FAT path splitting and separator normalization utilities (<c>PathUtils.sg</c>).

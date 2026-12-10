@@ -9,8 +9,11 @@
 
 using System.Buffers.Binary;
 using System.Diagnostics;
+using SingFat.Cache;
+using SingFat.Diagnostics;
+using SingFat.OnDisk;
 
-namespace SingFat;
+namespace SingFat.Allocation;
 
 /// <summary>
 /// Port of Singularity's FAT16 allocation table implementation.

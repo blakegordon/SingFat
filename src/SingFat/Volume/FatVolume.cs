@@ -7,7 +7,15 @@
 // Academic Use Only); see LICENSE in the repository root for details.
 // -----------------------------------------------------------------------------
 
-namespace SingFat;
+using SingFat.Allocation;
+using SingFat.Cache;
+using SingFat.Device;
+using SingFat.Diagnostics;
+using SingFat.Directories;
+using SingFat.Files;
+using SingFat.OnDisk;
+
+namespace SingFat.Volume;
 
 /// <summary>
 /// Port of Singularity's static <c>FatVolume</c> lifecycle manager (<c>FatVolume.sg</c>).

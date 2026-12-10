@@ -10,8 +10,12 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using SingFat.Cache;
+using SingFat.Diagnostics;
+using SingFat.OnDisk;
+using SingFat.Volume;
 
-namespace SingFat;
+namespace SingFat.Allocation;
 
 /// <summary>
 /// Port of Singularity's FAT32 allocation table implementation.

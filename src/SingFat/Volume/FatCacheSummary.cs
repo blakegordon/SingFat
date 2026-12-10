@@ -1,4 +1,8 @@
-namespace SingFat;
+
+using SingFat.Cache;
+using SingFat.OnDisk;
+
+namespace SingFat.Volume;
 
 public readonly record struct BlockCacheSnapshot(
     string CacheName,

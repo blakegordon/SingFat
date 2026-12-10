@@ -10,8 +10,9 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using SingFat.Diagnostics;
 
-namespace SingFat;
+namespace SingFat.OnDisk;
 
 /// <summary>
 /// Port of Singularity's Boot Sector and BIOS Parameter Block (BPB) structures.

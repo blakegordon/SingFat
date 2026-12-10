@@ -7,7 +7,10 @@
 // Academic Use Only); see LICENSE in the repository root for details.
 // -----------------------------------------------------------------------------
 
-namespace SingFat;
+using SingFat.Diagnostics;
+using SingFat.Files;
+
+namespace SingFat.Directories;
 
 internal sealed class DirectoryCache(uint capacity)
 {

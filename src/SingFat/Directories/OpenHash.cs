@@ -9,7 +9,7 @@
 
 using System.Diagnostics;
 
-namespace SingFat;
+namespace SingFat.Directories;
 
 /// <summary>
 /// Port of Singularity's OpenHash open-addressing hashtable for FAT directories.

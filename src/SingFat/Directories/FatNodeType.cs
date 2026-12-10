@@ -7,6 +7,16 @@
 // Academic Use Only); see LICENSE in the repository root for details.
 // -----------------------------------------------------------------------------
 
-namespace SingFat;
+namespace SingFat.Directories;
 
-public readonly record struct FatEnumerationRecord(string Path, FatNodeType Type);
+[Flags]
+public enum FatNodeType
+{
+    None = 0,
+    Directory = 1,
+    File = 2,
+    IoMemory = 4,
+    ServiceProvider = 8,
+    SymLink = 16,
+    BadNode = 32,
+}

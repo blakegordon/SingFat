@@ -7,7 +7,7 @@
 // Academic Use Only); see LICENSE in the repository root for details.
 // -----------------------------------------------------------------------------
 
-namespace SingFat;
+namespace SingFat.Allocation;
 
 /// <summary>
 /// Port of Singularity's abstract FAT allocation table base class.

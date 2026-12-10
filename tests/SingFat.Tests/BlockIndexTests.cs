@@ -7,6 +7,8 @@
 // Academic Use Only); see LICENSE in the repository root for details.
 // -----------------------------------------------------------------------------
 
+using SingFat.Allocation;
+
 namespace SingFat.Tests;
 
 public sealed class BlockIndexTests

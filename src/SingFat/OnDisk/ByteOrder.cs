@@ -9,7 +9,7 @@
 
 using System.Buffers.Binary;
 
-namespace SingFat;
+namespace SingFat.OnDisk;
 
 internal static class ByteOrder
 {

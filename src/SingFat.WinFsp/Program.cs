@@ -2,6 +2,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Fsp;
+using SingFat.Device;
+using SingFat.Diagnostics;
+using SingFat.Volume;
 
 namespace SingFat.WinFsp;
 
