@@ -89,6 +89,7 @@ While `SingFat.WinFsp` is running in an interactive terminal, press single hotke
 ## Known Limitations
 
 - Only 512-byte sectors are supported (4Kn devices / 4K-sector images are refused at mount).
+- Volumes must be at least 2,880 sectors (the 1.44 MB floppy size); `format --size-mb 1` is refused, `--size-mb 2` is the smallest that works.
 - WinFsp host: no rename/move, timestamps and attributes can't be set, and callbacks are serialized (`Synchronized = true`).
 - Reads issue one disk I/O per cluster with no read-ahead (cold sequential reads from a USB 2.0 stick run at ~6 MB/s).
 

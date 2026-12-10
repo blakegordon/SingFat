@@ -216,7 +216,7 @@ internal static class Program
         Console.WriteLine("Usage (use an .img file path OR a Windows removable/USB drive such as E: or \\\\.\\E:):");
         Console.WriteLine("  singfat probe <drive>");
         Console.WriteLine("  singfat format <target> [--sectors <N> | --size-mb <MB>] [--fat <auto|12|16|32>] [--label <LABEL>] [--overwrite] [--yes]");
-        Console.WriteLine("  singfat info <target>");
+        Console.WriteLine("                       (images must be at least 2880 sectors, i.e. --size-mb 2 or larger)");        Console.WriteLine("  singfat info <target>");
         Console.WriteLine("  singfat ls <target> [path]");
         Console.WriteLine("  singfat stat <target> <path>");
         Console.WriteLine("  singfat mkdir <target> <path>");
@@ -387,7 +387,7 @@ internal static class Program
     {
         if (args.Length < 1)
         {
-            Console.Error.WriteLine("Usage: singfat format <target> [--sectors <N> | --size-mb <MB>] [--fat <auto|12|16|32>] [--label <LABEL>] [--overwrite] [--yes]");
+            Console.Error.WriteLine("Usage: singfat format <target> [--sectors <N> | --size-mb <MB>] [--fat <auto|12|16|32>] [--label <LABEL>] [--overwrite] [--yes]  (minimum size: 2880 sectors / --size-mb 2)");
             return 2;
         }
 
@@ -433,12 +433,45 @@ internal static class Program
             return RunFormatRawWindowsVolume(imagePath, sectors, formatType, label, assumeYes);
         }
 
+        if (sectors is > 0 and < FatFormatter.MinimumSectors)
+        {
+            Console.Error.WriteLine(DescribeTooSmall(sectors));
+            return 2;
+        }
+
+        // If this run creates the image file and the format then fails, remove the half-made file so a retry
+        // doesn't trip over it. A file that already existed is never deleted.
+        bool createdByThisRun = sectors > 0 && !File.Exists(imagePath);
+        int exitCode = 1;
+        try
+        {
+            exitCode = FormatImageFile(imagePath, sectors, formatType, label, overwrite);
+        }
+        finally
+        {
+            if (exitCode != 0 && createdByThisRun)
+            {
+                TryDeleteFile(imagePath);
+            }
+        }
+
+        return exitCode;
+    }
+
+    private static int FormatImageFile(string imagePath, long sectors, FatFormatType formatType, string label, bool overwrite)
+    {
         using FileBlockDevice device = sectors > 0
             ? FileBlockDevice.Create(imagePath, sectors, overwrite: overwrite)
             : FileBlockDevice.Open(imagePath, readOnly: false);
 
         var settings = new FatFormatSettings(formatType, device.TotalSectors, device.BytesPerSector);
         FatContractErrorCode error = FatFormatter.Format(device, label, settings);
+        if (error == FatContractErrorCode.InvalidSectorCount)
+        {
+            Console.Error.WriteLine(DescribeTooSmall(device.TotalSectors));
+            return 1;
+        }
+
         if (error != FatContractErrorCode.NoError)
         {
             Console.Error.WriteLine($"Format failed: {error}");
@@ -448,6 +481,23 @@ internal static class Program
         FatVersion version = FatFormatter.GetFatVersion(formatType, device.TotalSectors);
         Console.WriteLine($"Formatted '{imagePath}' as {version} ({device.TotalSectors} sectors, label '{label.ToUpperInvariant()}').");
         return 0;
+    }
+
+    private static string DescribeTooSmall(long sectors) =>
+        string.Create(
+            CultureInfo.InvariantCulture,
+            $"Format failed: {sectors:N0} sectors is too small. The minimum is {FatFormatter.MinimumSectors:N0} sectors (1.44 MB); use --size-mb 2 or larger.");
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"Warning: could not remove '{path}': {ex.Message}");
+        }
     }
 
     private static FatFormatType ParseFatType(string value) =>
