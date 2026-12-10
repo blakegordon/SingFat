@@ -1,16 +1,18 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0-windows</TargetFramework>
-    <WinFspMsilPath Condition="'$(WinFspMsilPath)' == ''">$(MSBuildProgramFiles32)\WinFsp\bin\winfsp-msil.dll</WinFspMsilPath>
   </PropertyGroup>
 
   <ItemGroup>
-    <Reference Include="winfsp-msil">
-      <HintPath>$(WinFspMsilPath)</HintPath>
-      <Private>true</Private>
-    </Reference>
+    <!--
+      Managed WinFsp binding (winfsp-msil.dll) from Bill Zissimopoulos's official package. It is only the
+      .NET wrapper: at run time it loads the native winfsp-<arch>.dll from the machine-wide WinFsp install
+      and needs the WinFsp kernel driver, so WinFsp itself must still be installed to *mount*
+      (see WinFspInstallation.cs). Building no longer requires WinFsp to be installed.
+    -->
+    <PackageReference Include="winfsp.net" Version="2.2.26323" />
   </ItemGroup>
 
   <ItemGroup>

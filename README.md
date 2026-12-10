@@ -64,7 +64,7 @@ dotnet run --project src/SingFat.Cli -- ls E: /
 
 ### Mounting as a Live Windows Drive Letter (`S:\`) via WinFsp
 
-With [WinFsp](https://github.com/winfsp/winfsp) installed (`winget install --id WinFsp.WinFsp --exact --override "ADDLOCAL=ALL /qb"`), you can mount any `.img` file or raw USB stick as a live Windows drive letter backed 100% by `SingFat` in user mode:
+This needs the [WinFsp](https://github.com/winfsp/winfsp) runtime (driver + native library) installed on the machine where you *run* it: `winget install --id WinFsp.WinFsp --exact --override "ADDLOCAL=ALL /qb"`. If it's missing, `SingFat.WinFsp` exits with code 3 and prints this command. You do **not** need WinFsp to *build* the solution (the managed binding comes from the [`winfsp.net`](https://www.nuget.org/packages/winfsp.net) NuGet package), nor to use `SingFat.Cli` on a raw USB stick. With WinFsp installed, you can mount any `.img` file or raw USB stick as a live Windows drive letter backed 100% by `SingFat` in user mode:
 
 ```powershell
 # Mount a raw USB drive (or demo.img) read-only as S: (press Ctrl+C to unmount)
@@ -96,4 +96,4 @@ While `SingFat.WinFsp` is running in an interactive terminal, press single hotke
 ## License & Attribution
 
 - **SingFat** is a derivative work of Microsoft Research's [Singularity RDK 2.0](https://github.com/TeddyAlbina/Singularity-RDK) (`Copyright (c) Microsoft Corporation. All rights reserved.`) and is distributed under the **Microsoft Research License Agreement (MSR-LA — Non-Commercial Academic Use Only)**; see [LICENSE](LICENSE).
-- **SingFat.WinFsp** uses **WinFsp - Windows File System Proxy**, Copyright (C) Bill Zissimopoulos ([github.com/winfsp/winfsp](https://github.com/winfsp/winfsp)). WinFsp is licensed separately under GPLv3 (with a FLOSS exception) and commercial licensing options; WinFsp binaries are not redistributed in this repository.
+- **SingFat.WinFsp** uses **WinFsp - Windows File System Proxy**, Copyright (C) Bill Zissimopoulos ([github.com/winfsp/winfsp](https://github.com/winfsp/winfsp)). WinFsp is licensed separately under GPLv3 (with a FLOSS exception) and commercial licensing options. The managed binding is restored from NuGet at build time (`winfsp.net`) and the WinFsp runtime is installed separately; no WinFsp binaries are checked into or redistributed from this repository.

@@ -76,11 +76,25 @@ internal static class Program
         string targetPath = positionals[0];
         string mountPoint = positionals[1];
 
+        // Fail fast (before touching the device) with install guidance if the WinFsp runtime is absent.
+        if (!WinFspInstallation.TryFindNativeLibrary(out _))
+        {
+            Console.Error.WriteLine(WinFspInstallation.MissingMessage);
+            return 3;
+        }
+
         ApplyTraceLevel(traceLevel);
 
         try
         {
             return MountAndServe(targetPath, mountPoint, readOnly, cacheMb, writeQueue, traceLevel, traceMethods, winfspDebug);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or (TypeInitializationException { InnerException: DllNotFoundException or FileNotFoundException }))
+        {
+            // Backstop in case the registry probe passed but the binding still could not load the native library.
+            Console.Error.WriteLine($"Error: {(ex.InnerException ?? ex).Message}");
+            Console.Error.WriteLine(WinFspInstallation.MissingMessage);
+            return 3;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
