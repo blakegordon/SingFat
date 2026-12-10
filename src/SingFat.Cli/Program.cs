@@ -523,7 +523,6 @@ internal static class Program
             FatVolumeInfo info = FatVolume.Info;
             Console.WriteLine($"Disk:                 {info.DiskName}");
             Console.WriteLine($"FAT Version:          {info.Version}");
-            Console.WriteLine($"Read-Only:            {info.IsReadOnly}");
             Console.WriteLine($"Bytes / Sector:       {info.BytesPerSector}");
             Console.WriteLine($"Sectors / Cluster:    {info.SectorsPerCluster}");
             Console.WriteLine($"Bytes / Cluster:      {info.BytesPerCluster}");
