@@ -606,12 +606,17 @@ internal static class Program
             Console.WriteLine($"Path:          {args[1]}");
             Console.WriteLine($"Type:          {attrs.Type}");
             Console.WriteLine($"Size:          {attrs.FileSize}");
-            Console.WriteLine($"Created:       {attrs.CreationTime:O}");
-            Console.WriteLine($"Last Modified: {attrs.LastWriteTime:O}");
-            Console.WriteLine($"Last Accessed: {attrs.LastAccessTime:yyyy-MM-dd}");
+            Console.WriteLine($"Created:       {FormatTimestamp(attrs.CreationTime, "O")}");
+            Console.WriteLine($"Last Modified: {FormatTimestamp(attrs.LastWriteTime, "O")}");
+            Console.WriteLine($"Last Accessed: {FormatTimestamp(attrs.LastAccessTime, "yyyy-MM-dd")}");
             return 0;
         });
     }
+
+    // FAT stores no timestamps for the root directory (it has no directory entry), and a zero or invalid date
+    // field decodes to DateTime.MinValue; show that as "(none)" rather than 0001-01-01.
+    private static string FormatTimestamp(DateTime value, string format) =>
+        value == DateTime.MinValue ? "(none)" : value.ToString(format, CultureInfo.InvariantCulture);
 
     private static int RunMkdir(string[] args)
     {

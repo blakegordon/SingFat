@@ -57,7 +57,40 @@ public sealed class CliFormatTests : IDisposable
         Assert.True(File.Exists(image));
     }
 
+    [Fact]
+    public void StatOfRootDirectoryShowsNoneInsteadOfYearOne()
+    {
+        string image = Path.Combine(tempDir, "root.img");
+        Assert.Equal(0, RunCapturing("format", image, "--size-mb", "2").ExitCode);
+
+        (int exitCode, string stdout, _) = RunCapturing("stat", image, "/");
+
+        Assert.Equal(0, exitCode);
+        Assert.Contains("Created:       (none)", stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("0001-01-01", stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void StatOfFileShowsRealTimestamps()
+    {
+        string image = Path.Combine(tempDir, "file.img");
+        Assert.Equal(0, RunCapturing("format", image, "--size-mb", "2").ExitCode);
+        Assert.Equal(0, RunCapturing("write", image, "/a.txt", "hello").ExitCode);
+
+        (int exitCode, string stdout, _) = RunCapturing("stat", image, "/a.txt");
+
+        Assert.Equal(0, exitCode);
+        Assert.DoesNotContain("(none)", stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("0001-01-01", stdout, StringComparison.Ordinal);
+    }
+
     private static (int ExitCode, string Stderr) RunCapturingStderr(params string[] args)
+    {
+        (int exitCode, _, string stderr) = RunCapturing(args);
+        return (exitCode, stderr);
+    }
+
+    private static (int ExitCode, string Stdout, string Stderr) RunCapturing(params string[] args)
     {
         TextWriter originalError = Console.Error;
         TextWriter originalOut = Console.Out;
@@ -68,7 +101,7 @@ public sealed class CliFormatTests : IDisposable
         try
         {
             int exitCode = Program.Main(args);
-            return (exitCode, error.ToString());
+            return (exitCode, output.ToString(), error.ToString());
         }
         finally
         {
