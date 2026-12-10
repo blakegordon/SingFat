@@ -2,6 +2,8 @@
 
   <PropertyGroup>
     <OutputType>Library</OutputType>
+    <!-- SingFat.exe is the CLI (src/SingFat.Cli); the library assembly is SingFat.Core.dll. Namespaces stay SingFat.*. -->
+    <AssemblyName>SingFat.Core</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
     <!--

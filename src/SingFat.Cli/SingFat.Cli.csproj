@@ -2,6 +2,8 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <!-- Produces SingFat.exe (the library assembly is SingFat.Core.dll so the two don't collide). -->
+    <AssemblyName>SingFat</AssemblyName>
   </PropertyGroup>
 
   <ItemGroup>
