@@ -528,6 +528,12 @@ internal static class Program
             Console.WriteLine($"Bytes / Cluster:      {info.BytesPerCluster}");
             Console.WriteLine($"Total Sectors:        {info.TotalSectors}");
             Console.WriteLine($"Cluster Count:        {info.ClusterCount}");
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"Free Clusters:        {FatVolume.FreeSpaceBytes / info.BytesPerCluster:N0}"));
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"Free Space:           {FatVolume.FreeSpaceBytes:N0} bytes of {FatVolume.TotalSpaceBytes:N0} ({FatVolume.FreeSpaceBytes / (1024.0 * 1024.0):N1} MiB free)"));
             Console.WriteLine($"Number of FATs:       {info.NumberOfFats}");
             Console.WriteLine($"Sectors / FAT:        {info.SectorsPerFat}");
             Console.WriteLine($"First FAT Sector:     {info.FirstFatSector}");
