@@ -3,6 +3,13 @@
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+
+    <!--
+      IL method-entry tracing (tools/SingFat.MethodTracer) adds a call to every method, so it is woven into
+      Debug builds only. Opt in for another configuration with -p:WeaveMethodTracing=true (or opt out of
+      Debug with -p:WeaveMethodTracing=false).
+    -->
+    <WeaveMethodTracing Condition="'$(WeaveMethodTracing)' == '' And '$(Configuration)' == 'Debug'">true</WeaveMethodTracing>
   </PropertyGroup>
 
   <ItemGroup>
@@ -18,7 +25,7 @@
 
   <Target Name="WeaveMethodTracing"
           AfterTargets="CoreCompile"
-          Condition="Exists('@(IntermediateAssembly)')">
+          Condition="'$(WeaveMethodTracing)' == 'true' And Exists('@(IntermediateAssembly)')">
     <PropertyGroup>
       <_MethodTracerDll>$(MSBuildThisFileDirectory)..\..\tools\SingFat.MethodTracer\bin\$(Configuration)\$(TargetFramework)\SingFat.MethodTracer.dll</_MethodTracerDll>
     </PropertyGroup>

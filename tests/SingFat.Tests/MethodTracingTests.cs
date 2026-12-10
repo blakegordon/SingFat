@@ -22,7 +22,7 @@ public sealed class MethodTracingTests : IDisposable
         FatTrace.MinimumLevel = FatTraceLevel.Debug;
     }
 
-    [Fact]
+    [FactRequiringMethodTracing]
     public void AssemblyCarriesMethodTraceInstrumentedMarker()
     {
         object[] attributes = typeof(FatVolume).Assembly
@@ -46,7 +46,7 @@ public sealed class MethodTracingTests : IDisposable
         FatVolume.Unmount();
     }
 
-    [Fact]
+    [FactRequiringMethodTracing]
     public void MethodTraceCapturesPublicInternalPrivateVirtualNestedAndWorkerEntries()
     {
         var entries = new ConcurrentQueue<(string TypeName, string MethodName)>();
@@ -109,7 +109,7 @@ public sealed class MethodTracingTests : IDisposable
         Assert.DoesNotContain(captured, e => e.MethodName.StartsWith('<'));
     }
 
-    [Fact]
+    [FactRequiringMethodTracing]
     public void MethodTraceAndDiagnosticTraceAreIndependent()
     {
         var methodEntries = new ConcurrentQueue<(string TypeName, string MethodName)>();

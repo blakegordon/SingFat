@@ -23,6 +23,13 @@ public static class FatMethodTrace
     /// </summary>
     public static bool IsEnabled => Sink is not null;
 
+    /// <summary>
+    /// Gets a value indicating whether this build of <c>SingFat</c> was IL-instrumented. Only Debug builds are
+    /// (see <c>WeaveMethodTracing</c> in <c>SingFat.csproj</c>); in other builds setting <see cref="Sink"/> has no effect.
+    /// </summary>
+    public static bool IsInstrumented { get; } =
+        typeof(FatMethodTrace).Assembly.IsDefined(typeof(MethodTraceInstrumentedAttribute), inherit: false);
+
     internal static void Enter(string typeName, string methodName)
     {
         Action<string, string>? sink = Sink;

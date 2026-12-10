@@ -114,7 +114,7 @@ BlockWriter worker and the interactive hotkey thread run outside that lock.
 | Mount safety | Sector-size check (512 B only) and full teardown on a failed mount | [`FatVolume.cs#L462-L488`](../src/SingFat/Volume/FatVolume.cs#L462-L488) (`Mount`) |
 | Files | `Preallocate`, `SetLength` | [`FatFile.cs#L99`](../src/SingFat/Files/FatFile.cs#L99), [`#L158`](../src/SingFat/Files/FatFile.cs#L158) |
 | Last-access | Directory entry touched at most once per file instance per day | [`FatFile.cs#L303`](../src/SingFat/Files/FatFile.cs#L303) (`Read`) |
-| Diagnostics | `FatTrace` (replaces `DebugStub`/`Tracing`), cache/IO statistics, `GetCacheSummary`, IL-woven method-entry tracing | [`FatTrace.cs`](../src/SingFat/Diagnostics/FatTrace.cs), [`FatVolume.cs#L126`](../src/SingFat/Volume/FatVolume.cs#L126), [`tools/SingFat.MethodTracer`](../tools/SingFat.MethodTracer/Program.cs) |
+| Diagnostics | `FatTrace` (replaces `DebugStub`/`Tracing`), cache/IO statistics, `GetCacheSummary`, IL-woven method-entry tracing (Debug builds only) | [`FatTrace.cs`](../src/SingFat/Diagnostics/FatTrace.cs), [`FatVolume.cs#L126`](../src/SingFat/Volume/FatVolume.cs#L126), [`tools/SingFat.MethodTracer`](../tools/SingFat.MethodTracer/Program.cs) |
 | Hosts | Command-line tool and WinFsp drive-letter host | [`src/SingFat.Cli`](../src/SingFat.Cli/Program.cs), [`src/SingFat.WinFsp`](../src/SingFat.WinFsp/SingFatFileSystem.cs) |
 
 ## 5. Sing# constructs and their .NET equivalents
@@ -131,4 +131,3 @@ BlockWriter worker and the interactive hotkey thread run outside that lock.
 * Only 512-byte sectors are supported (4Kn devices and 4K-BPB images are refused at mount).
 * WinFsp host: no rename, timestamps and attributes aren't settable, and callbacks are serialized.
 * Reads go one cluster per disk I/O, with no read-ahead.
-* The IL method tracer is woven into Release builds too, which blocks inlining of tiny helpers.

@@ -139,7 +139,7 @@ internal static class Program
             return 1;
         }
 
-        ApplyMethodTracing(traceMethods);
+        traceMethods = ApplyMethodTracing(traceMethods);
 
         try
         {
@@ -251,8 +251,7 @@ internal static class Program
                         FlushVolume(readOnly);
                         break;
                     case ConsoleKey.M:
-                        traceMethods = !traceMethods;
-                        ApplyMethodTracing(traceMethods);
+                        traceMethods = ApplyMethodTracing(!traceMethods);
                         Console.WriteLine($"[Interactive] Method tracing: {(traceMethods ? "ON" : "OFF")}");
                         break;
                     case ConsoleKey.V:
@@ -340,10 +339,20 @@ internal static class Program
             Console.Error.WriteLine($"[{level.ToString().ToUpperInvariant()}] {message}");
     }
 
-    private static void ApplyMethodTracing(bool enabled) =>
+    private static bool ApplyMethodTracing(bool enabled)
+    {
+        if (enabled && !FatMethodTrace.IsInstrumented)
+        {
+            Console.Error.WriteLine("Warning: method tracing is only compiled into Debug builds of SingFat; ignoring -m.");
+            FatMethodTrace.Sink = null;
+            return false;
+        }
+
         FatMethodTrace.Sink = enabled
             ? static (typeName, methodName) => Console.Error.WriteLine($"{typeName}.{methodName}")
             : null;
+        return enabled;
+    }
 
     private static void PrintHotkeys() =>
         Console.WriteLine("Hotkeys: [c] cache summary  [d] detailed cache contents  [f] flush  [m] toggle -m  [v] cycle -v/-vv  [h] help  [q/Ctrl+C] unmount");
@@ -367,7 +376,7 @@ internal static class Program
         Console.WriteLine($"  --write-queue <N>   Async write-behind queue depth (default: {FatMountSettings.DefaultWriteQueueSize}, max: {FatMountSettings.MaxWriteQueueSize})");
         Console.WriteLine("  -v, --verbose       Trace SingFat mount/unmount & cache/I/O stats to stderr");
         Console.WriteLine("  -vv, --debug        Trace SingFat per-sector/FAT details to stderr");
-        Console.WriteLine("  -m, --trace-methods Print ClassName.MethodName on every SingFat method entry (after mount)");
+        Console.WriteLine("  -m, --trace-methods Print ClassName.MethodName on every SingFat method entry (after mount; Debug builds only)");
         Console.WriteLine("  --winfsp-debug      Enable WinFsp native IRP debug log to stderr");
     }
 }

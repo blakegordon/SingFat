@@ -12,7 +12,7 @@ It began as a minimal, structure-preserving port: every `.sg` class still has a 
 - `src/SingFat.Cli`: Command-line utility for creating, formatting, inspecting, and manipulating FAT12/16/32 `.img` disk images.
 - `src/SingFat.WinFsp`: Windows user-mode filesystem host (powered by [WinFsp](https://github.com/winfsp/winfsp)) that mounts any `SingFat` `.img` or removable USB drive as a live Windows drive letter (`S:\`) for File Explorer, PowerShell, `mpv`, and any other Windows app.
 - `tests/SingFat.Tests`: xUnit test suite porting Singularity's [`Bitmap.sg`](https://github.com/TeddyAlbina/Singularity-RDK/blob/master/base/Services/Fat/Fs/Bitmap.sg), [`BlockIndex.sg`](https://github.com/TeddyAlbina/Singularity-RDK/blob/master/base/Services/Fat/Fs/BlockIndex.sg), [`PathUtils.sg`](https://github.com/TeddyAlbina/Singularity-RDK/blob/master/base/Services/Fat/Fs/PathUtils.sg), and [`ComponentTest.sg`](https://github.com/TeddyAlbina/Singularity-RDK/blob/master/base/Services/Fat/Fs/ComponentTest.sg) scenarios alongside FAT12/FAT16/FAT32 persistence and I/O recovery tests.
-- `tools/SingFat.MethodTracer`: Build-time `Mono.Cecil` IL weaver wired into `SingFat.csproj` (`AfterTargets="CoreCompile"`) to emit zero-clutter `FatMethodTrace` entry hooks with no runtime dependency on `Mono.Cecil`.
+- `tools/SingFat.MethodTracer`: Build-time `Mono.Cecil` IL weaver wired into `SingFat.csproj` (`AfterTargets="CoreCompile"`) to emit zero-clutter `FatMethodTrace` entry hooks with no runtime dependency on `Mono.Cecil`. It runs for **Debug builds only** (so Release builds have no tracing overhead); pass `-p:WeaveMethodTracing=true` to weave another configuration.
 
 ## Quick Start
 
@@ -23,7 +23,7 @@ dotnet test
 
 ### CLI Usage
 
-Pass `-v` / `--verbose` for format/mount/unmount traces and cache/I/O stats on `stderr`, `-vv` / `--debug` to also trace every sector write and FAT cluster allocation/free, or `-m` / `--trace-methods` (independent of `-v`/`-vv`) to print `ClassName.MethodName` on every `SingFat` method entry.
+Pass `-v` / `--verbose` for format/mount/unmount traces and cache/I/O stats on `stderr`, `-vv` / `--debug` to also trace every sector write and FAT cluster allocation/free, or `-m` / `--trace-methods` (independent of `-v`/`-vv`) to print `ClassName.MethodName` on every `SingFat` method entry (Debug builds only; Release builds warn and ignore it).
 
 ```powershell
 # Create and format a 40 MB FAT32 image (with verbose output)
@@ -91,7 +91,6 @@ While `SingFat.WinFsp` is running in an interactive terminal, press single hotke
 - Only 512-byte sectors are supported (4Kn devices / 4K-sector images are refused at mount).
 - WinFsp host: no rename/move, timestamps and attributes can't be set, and callbacks are serialized (`Synchronized = true`).
 - Reads issue one disk I/O per cluster with no read-ahead (cold sequential reads from a USB 2.0 stick run at ~6 MB/s).
-- The method tracer is woven into Release builds too, which adds a small cost to every method even when tracing is off.
 
 ## License & Attribution
 

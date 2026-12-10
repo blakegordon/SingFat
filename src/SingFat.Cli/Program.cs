@@ -56,7 +56,11 @@ internal static class Program
                 Console.Error.WriteLine($"[{level.ToString().ToUpperInvariant()}] {message}");
         }
 
-        if (options.TraceMethods)
+        if (options.TraceMethods && !FatMethodTrace.IsInstrumented)
+        {
+            Console.Error.WriteLine("Warning: -m/--trace-methods ignored: method tracing is only compiled into Debug builds of SingFat.");
+        }
+        else if (options.TraceMethods)
         {
             FatMethodTrace.Sink = static (typeName, methodName) =>
                 Console.Error.WriteLine($"{typeName}.{methodName}");
@@ -205,7 +209,7 @@ internal static class Program
         Console.WriteLine("Global options (may appear before or after the command):");
         Console.WriteLine("  -v, --verbose        Trace format/mount/unmount geometry, cache & I/O stats, and CLI actions (to stderr)");
         Console.WriteLine("  -vv, --debug         Include per-sector writes, FAT chain alloc/free, and cache allocations (to stderr)");
-        Console.WriteLine("  -m, --trace-methods  Print ClassName.MethodName on every SingFat method entry (independent of -v/-vv, to stderr)");
+        Console.WriteLine("  -m, --trace-methods  Print ClassName.MethodName on every SingFat method entry (independent of -v/-vv, to stderr; Debug builds only)");
         Console.WriteLine($"  --cache-mb <MB>      Block cache size in MiB (default: {FatMountSettings.DefaultCacheMegabytes}, max: {FatMountSettings.MaxCacheMegabytes})");
         Console.WriteLine($"  --write-queue <N>    Async write-behind queue depth (default: {FatMountSettings.DefaultWriteQueueSize}, 0 = sync)");
         Console.WriteLine();
