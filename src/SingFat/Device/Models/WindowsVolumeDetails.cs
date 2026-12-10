@@ -1,4 +1,4 @@
-namespace SingFat.Device;
+namespace SingFat.Device.Models;
 
 public enum WindowsPartitionStyle
 {

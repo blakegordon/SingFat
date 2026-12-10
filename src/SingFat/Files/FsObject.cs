@@ -11,6 +11,8 @@ using System.Diagnostics;
 using SingFat.Diagnostics;
 using SingFat.Directories;
 using SingFat.Volume;
+using SingFat.Directories.Models;
+using SingFat.Files.Models;
 
 namespace SingFat.Files;
 

@@ -7,7 +7,7 @@
 // Academic Use Only); see LICENSE in the repository root for details.
 // -----------------------------------------------------------------------------
 
-namespace SingFat.Volume;
+namespace SingFat.Volume.Models;
 
 public readonly record struct FatMountSettings(
     bool ReadOnly = false,

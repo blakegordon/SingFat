@@ -6,6 +6,10 @@ using SingFat.Directories;
 using SingFat.Files;
 using SingFat.OnDisk;
 using SingFat.Volume;
+using SingFat.Device.Models;
+using SingFat.Directories.Models;
+using SingFat.Files.Models;
+using SingFat.Volume.Models;
 
 namespace SingFat.Tests;
 

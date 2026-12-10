@@ -2,7 +2,7 @@
 using SingFat.Cache;
 using SingFat.OnDisk;
 
-namespace SingFat.Volume;
+namespace SingFat.Volume.Models;
 
 public readonly record struct BlockCacheSnapshot(
     string CacheName,

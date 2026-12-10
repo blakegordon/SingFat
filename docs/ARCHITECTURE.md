@@ -7,7 +7,7 @@ This document maps the .NET port back to the original [Singularity RDK 2.0](http
 
 ## 1. Layers
 
-Source files under `src/SingFat/` follow these layers, and each folder is its own namespace (`SingFat.Device`, `SingFat.Cache`, `SingFat.Allocation`, `SingFat.OnDisk`, `SingFat.Directories`, `SingFat.Files`, `SingFat.Volume`, `SingFat.Diagnostics`). The folders `Directories` and `Files` are plural on purpose: namespaces named `SingFat.Directory` / `SingFat.File` would shadow `System.IO.Directory` / `File` for every `SingFat.*` namespace (the method tracer also finds its marker types by their namespaced names, in `SingFat.Diagnostics`).
+Source files under `src/SingFat/` follow these layers, and each folder is its own namespace (`SingFat.Device`, `SingFat.Cache`, `SingFat.Allocation`, `SingFat.OnDisk`, `SingFat.Directories`, `SingFat.Files`, `SingFat.Volume`, `SingFat.Diagnostics`). The folders `Directories` and `Files` are plural on purpose: namespaces named `SingFat.Directory` / `SingFat.File` would shadow `System.IO.Directory` / `File` for every `SingFat.*` namespace (the method tracer also finds its marker types by their namespaced names, in `SingFat.Diagnostics`). The `Volume`, `Files`, `Directories` and `Device` folders each have a `Models/` subfolder (e.g. `SingFat.Volume.Models`) for the plain data types (settings, results, statistics, error codes and enums), to keep them out of the way when reading the logic.
 
 ```mermaid
 flowchart TD

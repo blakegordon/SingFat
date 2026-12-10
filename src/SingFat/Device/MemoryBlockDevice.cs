@@ -1,3 +1,5 @@
+using SingFat.Device.Models;
+
 namespace SingFat.Device;
 
 public sealed class MemoryBlockDevice : IBlockDevice

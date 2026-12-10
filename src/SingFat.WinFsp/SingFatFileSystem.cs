@@ -6,6 +6,9 @@ using Fsp;
 using SingFat.Directories;
 using SingFat.Files;
 using SingFat.Volume;
+using SingFat.Directories.Models;
+using SingFat.Files.Models;
+using SingFat.Volume.Models;
 using FspFileInfo = Fsp.Interop.FileInfo;
 using FspVolumeInfo = Fsp.Interop.VolumeInfo;
 

@@ -12,6 +12,7 @@ using SingFat.Allocation;
 using SingFat.Diagnostics;
 using SingFat.Directories;
 using SingFat.Volume;
+using SingFat.Files.Models;
 
 namespace SingFat.Files;
 

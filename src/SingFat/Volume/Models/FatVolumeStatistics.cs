@@ -1,7 +1,7 @@
 
 using SingFat.Cache;
 
-namespace SingFat.Volume;
+namespace SingFat.Volume.Models;
 
 public readonly record struct FatVolumeStatistics(
     BlockCacheStatistics SectorCache,

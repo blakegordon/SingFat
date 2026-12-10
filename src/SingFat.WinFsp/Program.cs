@@ -5,6 +5,7 @@ using Fsp;
 using SingFat.Device;
 using SingFat.Diagnostics;
 using SingFat.Volume;
+using SingFat.Volume.Models;
 
 namespace SingFat.WinFsp;
 

@@ -2,6 +2,9 @@
 using SingFat.Device;
 using SingFat.Files;
 using SingFat.Volume;
+using SingFat.Device.Models;
+using SingFat.Files.Models;
+using SingFat.Volume.Models;
 
 namespace SingFat.Tests;
 

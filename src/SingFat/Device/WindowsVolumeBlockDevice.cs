@@ -7,6 +7,7 @@ using System.Text;
 using Microsoft.Win32.SafeHandles;
 using SingFat.Diagnostics;
 using SingFat.OnDisk;
+using SingFat.Device.Models;
 
 namespace SingFat.Device;
 

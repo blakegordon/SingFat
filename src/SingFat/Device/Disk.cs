@@ -9,6 +9,7 @@
 
 using System.Diagnostics;
 using SingFat.Diagnostics;
+using SingFat.Device.Models;
 
 namespace SingFat.Device;
 
