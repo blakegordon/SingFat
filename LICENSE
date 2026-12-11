@@ -1,6 +1,6 @@
 SingFat is a derivative work ported from Microsoft Research's Singularity
 Research Development Kit (RDK) 2.0 (Services/Fat/Fs and Services/Fat/Contracts),
-modified and ported to .NET 11 / C# 15 on 2026-12-09.
+modified and ported to .NET 11 / C# 15 (2026-12-09 through 2026-12-10).
 
 Per the terms of the Microsoft Research License Agreement (MSR-LA) below,
 this derivative work is distributed under the same MSR-LA terms and conditions
@@ -9,8 +9,11 @@ for non-commercial academic, teaching, and personal experimentation purposes onl
 Third-party notices:
 - SingFat.WinFsp links against WinFsp - Windows File System Proxy,
   Copyright (C) Bill Zissimopoulos (https://github.com/winfsp/winfsp),
-  which is licensed separately under GPLv3 + FLOSS exception / commercial license.
-  WinFsp binaries are not redistributed in this repository.
+  which is licensed under GPLv3 and used in SingFat under the special
+  GPLv3 license exception granted to the SingFat project in
+  WINFSP-LICENSE-EXCEPTION.txt. The managed binding is restored from Bill
+  Zissimopoulos's official winfsp.net NuGet package at build time; no WinFsp
+  binaries or installers are checked into this repository.
 - tools/SingFat.MethodTracer uses Mono.Cecil (MIT License) at build time only.
 - tests/SingFat.Tests uses xUnit (Apache-2.0) and Microsoft.NET.Test.Sdk / coverlet (MIT).
 
