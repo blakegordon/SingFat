@@ -757,12 +757,12 @@ internal sealed class SingFatFileSystem : FileSystemBase
     private uint BuildWindowsAttributes(bool isDirectory)
     {
         uint attrs = isDirectory
-            ? (uint)System.IO.FileAttributes.Directory
-            : (uint)System.IO.FileAttributes.Archive;
+            ? (uint)FileAttributes.Directory
+            : (uint)FileAttributes.Archive;
 
         if (readOnly || FatVolume.IsReadOnly)
         {
-            attrs |= (uint)System.IO.FileAttributes.ReadOnly;
+            attrs |= (uint)FileAttributes.ReadOnly;
         }
 
         return attrs;
